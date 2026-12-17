@@ -1,0 +1,21 @@
+{
+  "name": "@bench/reanimated-api",
+  "version": "4.8.0",
+  "private": true,
+  "description": "Public interface of react-native-reanimated 4.8.0 (type declarations only) and the API-surface check candidates must pass.",
+  "type": "module",
+  "types": "types/index.d.ts",
+  "license": "MIT",
+  "scripts": {
+    "generate": "node scripts/generate-surface.ts",
+    "check": "node scripts/check-surface.ts",
+    "test": "node --test 'test/*.test.ts'"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts"
+    },
+    "./surface.json": "./surface.json",
+    "./types/*": "./types/*"
+  }
+}

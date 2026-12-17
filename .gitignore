@@ -1,0 +1,13 @@
+node_modules/
+build/
+.check/
+.worklets/
+results/
+specs/.tools/
+*.log
+.DS_Store
+device/app/ios/Pods/
+device/app/ios/build/
+device/app/android/.gradle/
+device/app/android/build/
+device/app/android/app/build/

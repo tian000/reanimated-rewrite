@@ -1,0 +1,4 @@
+import type { TransformsStyle } from 'react-native';
+import type { ValueProcessor } from '../types';
+export declare const processTransform: ValueProcessor<NonNullable<TransformsStyle['transform']>>;
+export declare const processTransformOrigin: ValueProcessor<(string | number)[] | string>;

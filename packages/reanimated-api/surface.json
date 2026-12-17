@@ -1,0 +1,2929 @@
+{
+  "package": "react-native-reanimated",
+  "version": "4.8.0",
+  "generatedBy": "packages/reanimated-api/scripts/generate-surface.ts",
+  "counts": {
+    "total": 299,
+    "values": 190,
+    "typeOnly": 109
+  },
+  "exports": [
+    {
+      "name": "advanceAnimationByFrame",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "jestUtils/index.d.ts"
+    },
+    {
+      "name": "advanceAnimationByTime",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "jestUtils/index.d.ts"
+    },
+    {
+      "name": "AnimatableValue",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "AnimatableValueObject",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "AnimatedKeyboardInfo",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "AnimatedKeyboardOptions",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "AnimatedProps",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "helperTypes.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "AnimatedRef",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "hook/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "AnimatedScreenTransition",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "screenTransition/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "AnimatedScrollViewProps",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "component/ScrollView.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "AnimatedSensor",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "AnimatedStyle",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "AnimatedTransform",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "Animation",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "AnimationCallback",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "AnimationObject",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "BaseAnimationBuilder",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/animationBuilder/BaseAnimationBuilder.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BaseLayoutAnimationConfig",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceIn",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceInDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceInLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceInRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceInUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceOut",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceOutDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceOutLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceOutRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "BounceOutUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Bounce.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "cancelAnimation",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "animation/util.d.ts"
+    },
+    {
+      "name": "clamp",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "interpolation.d.ts"
+    },
+    {
+      "name": "ComplexAnimationBuilder",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/animationBuilder/ComplexAnimationBuilder.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "ComponentCoords",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "platformFunctions/getRelativeCoords.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "configureReanimatedLogger",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "ConfigHelper.d.ts"
+    },
+    {
+      "name": "contrastColor",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "Colors.d.ts"
+    },
+    {
+      "name": "convertToRGBA",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "Colors.d.ts"
+    },
+    {
+      "name": "createAnimatedComponent",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "createAnimatedComponent/createAnimatedComponent.d.ts"
+    },
+    {
+      "name": "createAnimatedPropAdapter",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "PropAdapters.d.ts"
+    },
+    {
+      "name": "createCSSAnimatedComponent",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "css/component/createAnimatedComponent.d.ts"
+    },
+    {
+      "name": "createWorkletRuntime",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "workletFunctions.d.ts"
+    },
+    {
+      "name": "css",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "css/stylesheet/index.d.ts"
+    },
+    {
+      "name": "CSSAnimationCallback",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationDelay",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationDirection",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationDuration",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationEvent",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationFillMode",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationIterationCount",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationKeyframes",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "CSSAnimationKeyframeSelector",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationPlayState",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationProperties",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "CSSAnimationSettings",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSAnimationTimingFunction",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSCallbackProps",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/props.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSGradientStop",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/gradients.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSKeyframesRule",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "css/types/animation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSLinearGradientProps",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/gradients.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSPseudoSelectorKey",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/pseudo.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSRadialGradientProps",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/gradients.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSStyle",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/props.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "CSSTransitionCallback",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSTransitionDelay",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSTransitionDuration",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSTransitionEvent",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSTransitionProperties",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "CSSTransitionProperty",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "CSSTransitionSettings",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSTransitionShorthand",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CSSTransitionTimingFunction",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "css/types/transition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "cubicBezier",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "css/easing/index.d.ts"
+    },
+    {
+      "name": "CurvedTransition",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultTransitions/CurvedTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "CustomSharedTransitionAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "layoutReanimation/SharedTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "DecayAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "animation/decay/utilsCommon.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "default",
+      "value": true,
+      "type": false,
+      "declaration": "SourceFile",
+      "declaredIn": "Animated.d.ts"
+    },
+    {
+      "name": "defineAnimation",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "animation/util.d.ts"
+    },
+    {
+      "name": "DelayAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "animation/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "DerivedValue",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "hook/useDerivedValueCommon.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "dispatchCommand",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "platformFunctions/dispatchCommand.d.ts"
+    },
+    {
+      "name": "DynamicColorIOS",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "common/style/processors/colors.d.ts"
+    },
+    {
+      "name": "Easing",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "Easing.d.ts"
+    },
+    {
+      "name": "EasingFunction",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "EasingFunctionFactory",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "Easing.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "enableLayoutAnimations",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "coreCommon.d.ts"
+    },
+    {
+      "name": "EntryAnimationsValues",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "EntryExitAnimationFunction",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "EntryExitTransition",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultTransitions/EntryExitTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "EntryOrExitLayoutType",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "helperTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "EventHandler",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "hook/useEvent.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 2
+      }
+    },
+    {
+      "name": "EventHandlerProcessed",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "hook/useEvent.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 2
+      }
+    },
+    {
+      "name": "executeOnUIRuntimeSync",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "workletFunctions.d.ts"
+    },
+    {
+      "name": "ExitAnimationsValues",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "Extrapolate",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "interpolateColor.d.ts"
+    },
+    {
+      "name": "Extrapolation",
+      "value": true,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "interpolation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ExtrapolationConfig",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "interpolation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ExtrapolationType",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "interpolation.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeContentConfig",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "layoutReanimation/SharedTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeIn",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeInDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeInLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeInRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeInUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeOut",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeOutDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeOutLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeOutRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadeOutUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Fade.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FadingTransition",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultTransitions/FadingTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "finishScreenTransition",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "screenTransition/animationManager.d.ts"
+    },
+    {
+      "name": "FlatListPropsWithLayout",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "component/FlatList.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "FlipInEasyX",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipInEasyY",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipInXDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipInXUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipInYLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipInYRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipOutEasyX",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipOutEasyY",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipOutXDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipOutXUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipOutYLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FlipOutYRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Flip.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FrameCallback",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "hook/useFrameCallback.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "FrameInfo",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "frameCallback/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "GentleSpringConfig",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/springConfigs.d.ts"
+    },
+    {
+      "name": "GentleSpringConfigWithDuration",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/springConfigs.d.ts"
+    },
+    {
+      "name": "getAnimatedStyle",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "jestUtils/index.d.ts"
+    },
+    {
+      "name": "getDynamicFeatureFlag",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "featureFlags/index.d.ts"
+    },
+    {
+      "name": "getRelativeCoords",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "platformFunctions/getRelativeCoords.d.ts"
+    },
+    {
+      "name": "getStaticFeatureFlag",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "featureFlags/index.d.ts"
+    },
+    {
+      "name": "getUseOfValueInStyleWarning",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "pluginUtils.d.ts"
+    },
+    {
+      "name": "getViewProp",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "coreCommon.d.ts"
+    },
+    {
+      "name": "GoBackGesture",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "screenTransition/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "IEntryExitAnimationBuilder",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ILayoutAnimationBuilder",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "InterfaceOrientation",
+      "value": true,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "interpolate",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "interpolation.d.ts"
+    },
+    {
+      "name": "interpolateColor",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "interpolateColor.d.ts"
+    },
+    {
+      "name": "InterpolateHSV",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "interpolateColor.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "InterpolateRGB",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "interpolateColor.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "InterpolationOptions",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "interpolateColor.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "IOSReferenceFrame",
+      "value": true,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "isColor",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "Colors.d.ts"
+    },
+    {
+      "name": "isConfigured",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "coreCommon.d.ts"
+    },
+    {
+      "name": "isReanimated3",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "coreCommon.d.ts"
+    },
+    {
+      "name": "isSharedValue",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "isSharedValue.d.ts"
+    },
+    {
+      "name": "isWorkletFunction",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "workletFunctions.d.ts"
+    },
+    {
+      "name": "JumpingTransition",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultTransitions/JumpingTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "KeyboardState",
+      "value": true,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "Keyframe",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "layoutReanimation/animationBuilder/Keyframe.d.ts"
+    },
+    {
+      "name": "KeyframeProps",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "Layout",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "layoutReanimation/defaultTransitions/LinearTransition.d.ts"
+    },
+    {
+      "name": "LayoutAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LayoutAnimationConfig",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "component/LayoutAnimationConfig.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LayoutAnimationFunction",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LayoutAnimationStartFunction",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LayoutAnimationsValues",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LayoutAnimationType",
+      "value": false,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LightSpeedInLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Lightspeed.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LightSpeedInRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Lightspeed.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LightSpeedOutLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Lightspeed.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LightSpeedOutRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Lightspeed.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "linear",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "css/easing/index.d.ts"
+    },
+    {
+      "name": "LinearTransition",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultTransitions/LinearTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LogData",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "common/logger.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LogFunction",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "common/logger.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "LoggerConfig",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "common/logger.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "makeMutable",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "mutables.d.ts"
+    },
+    {
+      "name": "makeShareableCloneRecursive",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "workletFunctions.d.ts"
+    },
+    {
+      "name": "measure",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "platformFunctions/measure.d.ts"
+    },
+    {
+      "name": "MeasuredDimensions",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "NativeEventsManager",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "createAnimatedComponent/NativeEventsManager.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ParsedColorArray",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "Colors.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "PerformanceMonitor",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "component/PerformanceMonitor.d.ts"
+    },
+    {
+      "name": "PerformanceMonitorProps",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "component/PerformanceMonitor.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "PinwheelIn",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Pinwheel.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "PinwheelOut",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Pinwheel.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "PlatformColor",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "common/style/processors/colors.d.ts"
+    },
+    {
+      "name": "processColor",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "common/style/processors/colors.d.ts"
+    },
+    {
+      "name": "ProgressSharedTransitionAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "layoutReanimation/SharedTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "Reanimated3DefaultSpringConfig",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/springConfigs.d.ts"
+    },
+    {
+      "name": "Reanimated3DefaultSpringConfigWithDuration",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/springConfigs.d.ts"
+    },
+    {
+      "name": "ReanimatedEvent",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "hook/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "ReanimatedKeyframe",
+      "value": false,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/animationBuilder/Keyframe.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ReanimatedLogLevel",
+      "value": true,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "common/logger.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "reanimatedVersion",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "platform-specific/jsVersion.d.ts"
+    },
+    {
+      "name": "ReducedMotionConfig",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "component/ReducedMotionConfig.d.ts"
+    },
+    {
+      "name": "ReduceMotion",
+      "value": true,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RepeatAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "animation/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RollInLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Roll.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RollInRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Roll.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RollOutLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Roll.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RollOutRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Roll.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RotateInDownLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Rotate.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RotateInDownRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Rotate.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RotateInUpLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Rotate.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RotateInUpRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Rotate.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RotateOutDownLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Rotate.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RotateOutDownRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Rotate.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RotateOutUpLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Rotate.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "RotateOutUpRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Rotate.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "runOnJS",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "workletFunctions.d.ts"
+    },
+    {
+      "name": "runOnRuntime",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "workletFunctions.d.ts"
+    },
+    {
+      "name": "runOnUI",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "workletFunctions.d.ts"
+    },
+    {
+      "name": "ScreenTransition",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "screenTransition/presets.d.ts"
+    },
+    {
+      "name": "ScreenTransitionConfig",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "screenTransition/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ScrollEvent",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "hook/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ScrollHandler",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "hook/useAnimatedScrollHandler.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "ScrollHandlerProcessed",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "hook/useAnimatedScrollHandler.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "ScrollHandlers",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "hook/useAnimatedScrollHandler.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "scrollTo",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "platformFunctions/scrollTo.d.ts"
+    },
+    {
+      "name": "SensorConfig",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SensorType",
+      "value": true,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SensorValue",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SensorValueMap",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SequenceAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "animation/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SequencedTransition",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultTransitions/SequencedTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "setDynamicFeatureFlag",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "featureFlags/index.d.ts"
+    },
+    {
+      "name": "setGestureState",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "platformFunctions/setGestureState.d.ts"
+    },
+    {
+      "name": "setNativeProps",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "platformFunctions/setNativeProps.d.ts"
+    },
+    {
+      "name": "setUpTests",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "jestUtils/index.d.ts"
+    },
+    {
+      "name": "SharedTransition",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/SharedTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SharedTransitionAnimationsValues",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "layoutReanimation/SharedTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SharedTransitionBoundary",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "component/SharedTransitionBoundary.d.ts"
+    },
+    {
+      "name": "SharedTransitionBoundaryProps",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "component/SharedTransitionBoundary.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SharedTransitionType",
+      "value": true,
+      "type": true,
+      "declaration": "EnumDeclaration",
+      "declaredIn": "layoutReanimation/SharedTransition.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SharedValue",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 1
+      }
+    },
+    {
+      "name": "SlideInDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Slide.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SlideInLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Slide.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SlideInRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Slide.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SlideInUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Slide.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SlideOutDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Slide.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SlideOutLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Slide.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SlideOutRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Slide.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SlideOutUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Slide.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "SnappySpringConfig",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/springConfigs.d.ts"
+    },
+    {
+      "name": "SnappySpringConfigWithDuration",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/springConfigs.d.ts"
+    },
+    {
+      "name": "SpringAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "animation/spring/springUtils.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "startMapper",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "mappers.d.ts"
+    },
+    {
+      "name": "startScreenTransition",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "screenTransition/animationManager.d.ts"
+    },
+    {
+      "name": "steps",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "css/easing/index.d.ts"
+    },
+    {
+      "name": "stopMapper",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "mappers.d.ts"
+    },
+    {
+      "name": "StretchInX",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Stretch.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "StretchInY",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Stretch.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "StretchOutX",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Stretch.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "StretchOutY",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Stretch.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "StyleLayoutAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "animation/commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "StyleProps",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "TimingAnimation",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "animation/timing.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "TransformArrayItem",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "useAnimatedKeyboard",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useAnimatedKeyboard.d.ts"
+    },
+    {
+      "name": "useAnimatedProps",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "hook/useAnimatedProps.d.ts"
+    },
+    {
+      "name": "useAnimatedReaction",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useAnimatedReaction.d.ts"
+    },
+    {
+      "name": "useAnimatedRef",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useAnimatedRef.d.ts"
+    },
+    {
+      "name": "useAnimatedScrollHandler",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useAnimatedScrollHandler.d.ts"
+    },
+    {
+      "name": "useAnimatedSensor",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useAnimatedSensor.d.ts"
+    },
+    {
+      "name": "useAnimatedStyle",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useAnimatedStyle.d.ts"
+    },
+    {
+      "name": "useComposedEventHandler",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useComposedEventHandler.d.ts"
+    },
+    {
+      "name": "useDerivedValue",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useDerivedValue.d.ts"
+    },
+    {
+      "name": "useEvent",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useEvent.d.ts"
+    },
+    {
+      "name": "useFrameCallback",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useFrameCallback.d.ts"
+    },
+    {
+      "name": "useHandler",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useHandler.d.ts"
+    },
+    {
+      "name": "UseHandlerContext",
+      "value": false,
+      "type": true,
+      "declaration": "InterfaceDeclaration",
+      "declaredIn": "hook/useHandlerCommon.d.ts",
+      "typeParameters": {
+        "required": 1,
+        "max": 1
+      }
+    },
+    {
+      "name": "useReducedMotion",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useReducedMotion.d.ts"
+    },
+    {
+      "name": "useScrollOffset",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useScrollOffset.d.ts"
+    },
+    {
+      "name": "useScrollViewOffset",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useScrollOffset.d.ts"
+    },
+    {
+      "name": "useSharedValue",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useSharedValue.d.ts"
+    },
+    {
+      "name": "useTimestamp",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "hook/useTimestamp.d.ts"
+    },
+    {
+      "name": "Value3D",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ValueRotation",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "commonTypes.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "WigglySpringConfig",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/springConfigs.d.ts"
+    },
+    {
+      "name": "WigglySpringConfigWithDuration",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/springConfigs.d.ts"
+    },
+    {
+      "name": "withClamp",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/clamp.d.ts"
+    },
+    {
+      "name": "withDecay",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/decay/decay.d.ts"
+    },
+    {
+      "name": "WithDecayConfig",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "animation/decay/decay.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "withDelay",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/delay.d.ts"
+    },
+    {
+      "name": "withReanimatedTimer",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "jestUtils/index.d.ts"
+    },
+    {
+      "name": "withRepeat",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/repeat.d.ts"
+    },
+    {
+      "name": "withSequence",
+      "value": true,
+      "type": false,
+      "declaration": "FunctionDeclaration",
+      "declaredIn": "animation/sequence.d.ts"
+    },
+    {
+      "name": "withSpring",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/spring/spring.d.ts"
+    },
+    {
+      "name": "WithSpringConfig",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "animation/spring/springUtils.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "withTiming",
+      "value": true,
+      "type": false,
+      "declaration": "VariableDeclaration",
+      "declaredIn": "animation/timing.d.ts"
+    },
+    {
+      "name": "WithTimingConfig",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "animation/timing.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "WorkletRuntime",
+      "value": false,
+      "type": true,
+      "declaration": "TypeAliasDeclaration",
+      "declaredIn": "workletFunctions.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomIn",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomInDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomInEasyDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomInEasyUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomInLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomInRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomInRotate",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomInUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomOut",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomOutDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomOutEasyDown",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomOutEasyUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomOutLeft",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomOutRight",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomOutRotate",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    },
+    {
+      "name": "ZoomOutUp",
+      "value": true,
+      "type": true,
+      "declaration": "ClassDeclaration",
+      "declaredIn": "layoutReanimation/defaultAnimations/Zoom.d.ts",
+      "typeParameters": {
+        "required": 0,
+        "max": 0
+      }
+    }
+  ]
+}

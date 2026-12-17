@@ -1,0 +1,31 @@
+{
+  "name": "reanimated-rewrite",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Clean-room unified C++20 rewrite of react-native-worklets and react-native-reanimated with Bundle Mode, TLA+ specs, TigerStyle, and outside-in gates.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "check:clean-room": "node scripts/check-clean-room.mjs",
+    "check:packages": "node scripts/check-packages.mjs",
+    "check:specs": "specs/check.sh",
+    "test:workspaces": "npm test --workspaces --if-present",
+    "test": "npm run check:clean-room && npm run check:packages && npm run test:workspaces",
+    "submodules": "git submodule update --init --depth 1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "workspaces": [
+    "packages/worklets-api",
+    "packages/reanimated-api",
+    "packages/worklets-babel-plugin",
+    "packages/react-native-worklets",
+    "packages/react-native-reanimated"
+  ]
+}

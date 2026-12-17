@@ -1,0 +1,1 @@
+export { normalizeCSSTransitionProperties } from './config';
