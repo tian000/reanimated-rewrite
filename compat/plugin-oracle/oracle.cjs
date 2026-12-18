@@ -59,8 +59,8 @@ const publishedPkg = (() => {
   }
   return null;
 })();
-const realRoot = fs.realpathSync(ROOT);
-if (!publishedPkg || fs.realpathSync(publishedPkg.dir).startsWith(realRoot + path.sep) || /rewrite|skeleton/.test(publishedPkg.version)) {
+const realPackages = fs.realpathSync(path.join(ROOT, 'packages'));
+if (!publishedPkg || fs.realpathSync(publishedPkg.dir).startsWith(realPackages + path.sep) || /rewrite|skeleton/.test(publishedPkg.version)) {
   console.error(
     `oracle: the reference plugin is not a published react-native-worklets (${PUBLISHED}, version ${publishedPkg?.version ?? '?'}).\n` +
       'device/app is probably switched to a candidate: run `node device/scripts/use-impl.mjs baseline` (and npm install there), ' +

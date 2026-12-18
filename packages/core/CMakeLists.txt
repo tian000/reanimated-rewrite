@@ -11,6 +11,10 @@ add_library(reanimated_core STATIC
   src/Runtime/ReleaseQueue.cpp
   src/Runtime/RunLoop.cpp
   src/Runtime/BundleModeLoader.cpp
+  src/Frame/Frame.cpp
+  src/Frame/FrameStore.cpp
+  src/Frame/WorkletRegistry.cpp
+  src/Frame/ShareableCell.cpp
 )
 
 target_include_directories(reanimated_core PUBLIC

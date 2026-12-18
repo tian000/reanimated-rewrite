@@ -1,0 +1,278 @@
+/**
+ * Worklet Runtimes: creation, scheduling onto them, and their lifetime.
+ *
+ * A Worklet Runtime is a JavaScript runtime of its own, identified by a numeric
+ * `runtimeId`. The UI Runtime has the reserved id `UIRuntimeId`; every other
+ * runtime is created on demand and can be aborted.
+ */
+import type { WorkletFunction, WorkletRuntime } from '@bench/worklets-api';
+import type { WorkletRuntimeConfig } from '@bench/worklets-api/types/types.d.ts';
+
+import { captureScheduleStack } from './debug/scheduleStack';
+import { createSerializable } from './memory/serializable';
+import { RuntimeKind } from './runtimeKind';
+import { WorkletsModule } from './WorkletsModule';
+
+/** The id of the UI Worklet Runtime. */
+export const UIRuntimeId: typeof RuntimeKind.UI = RuntimeKind.UI;
+
+/** The name a runtime gets when the caller does not pick one. */
+const kDefaultRuntimeName = 'worklet-runtime';
+
+/** A worklet that does nothing, used when no initializer is given. */
+const kNoopInitializer = (): void => {
+  'worklet';
+};
+
+/**
+ * How a runtime is wired, with the defaults of the published configuration
+ * applied.
+ */
+interface NormalizedRuntimeConfig {
+  readonly name: string;
+  readonly initializer: (() => void) | undefined;
+  readonly enableEventLoop: boolean;
+  readonly enableLocking: boolean;
+  readonly enableNetworking: boolean;
+  readonly abortable: boolean;
+  readonly useDefaultQueue: boolean;
+  readonly customQueue: object | undefined;
+}
+
+/**
+ * Creates a Worklet Runtime.
+ *
+ * The new runtime runs on its own thread and receives only what is passed to it
+ * through `scheduleOnRuntime`, so every value it needs must be serializable.
+ */
+export function createWorkletRuntime(
+  config?: WorkletRuntimeConfig
+): WorkletRuntime;
+/**
+ * @deprecated Use `createWorkletRuntime({ name, initializer })` instead.
+ */
+export function createWorkletRuntime(
+  name?: string,
+  initializer?: () => void
+): WorkletRuntime;
+export function createWorkletRuntime(
+  configOrName?: WorkletRuntimeConfig | string,
+  initializer?: () => void
+): WorkletRuntime {
+  const config = normalizeRuntimeConfig(configOrName, initializer);
+  return WorkletsModule.createWorkletRuntime(
+    config.name,
+    createSerializable(config.initializer ?? kNoopInitializer, false),
+    config.useDefaultQueue,
+    config.customQueue,
+    config.enableEventLoop,
+    config.enableLocking,
+    config.enableNetworking,
+    config.abortable
+  );
+}
+
+/**
+ * @deprecated Use `scheduleOnRuntime` instead.
+ *
+ *   Returns a function that schedules its arguments on the given runtime.
+ */
+export function runOnRuntime<Args extends unknown[], ReturnValue>(
+  workletRuntime: WorkletRuntime,
+  worklet: (...args: Args) => ReturnValue
+): WorkletFunction<Args, ReturnValue> {
+  const schedule = (...args: Args): void => {
+    scheduleOnRuntime(workletRuntime, worklet, ...args);
+  };
+  return schedule as unknown as WorkletFunction<Args, ReturnValue>;
+}
+
+/** Schedules a worklet on the given Worklet Runtime. */
+export function scheduleOnRuntime<Args extends unknown[], ReturnValue>(
+  workletRuntime: WorkletRuntime,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): void {
+  const onRuntime = (): ReturnValue => {
+    'worklet';
+    return worklet(...args);
+  };
+  WorkletsModule.scheduleOnRuntime(
+    workletRuntime,
+    createSerializable(onRuntime, false),
+    captureScheduleStack()
+  );
+}
+
+/** Schedules a worklet on the Worklet Runtime with the given id. */
+export function scheduleOnRuntimeWithId<Args extends unknown[], ReturnValue>(
+  runtimeId: number,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): void {
+  const onRuntime = (): ReturnValue => {
+    'worklet';
+    return worklet(...args);
+  };
+  WorkletsModule.scheduleOnRuntimeWithId(
+    runtimeId,
+    createSerializable(onRuntime, false),
+    captureScheduleStack()
+  );
+}
+
+/** Runs a worklet on the given Worklet Runtime and returns its value. */
+export function runOnRuntimeSync<Args extends unknown[], ReturnValue>(
+  workletRuntime: WorkletRuntime,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): ReturnValue {
+  const onRuntime = (): ReturnValue => {
+    'worklet';
+    return worklet(...args);
+  };
+  return WorkletsModule.runOnRuntimeSync(
+    workletRuntime,
+    createSerializable(onRuntime, false),
+    captureScheduleStack()
+  ) as ReturnValue;
+}
+
+/** Runs a worklet on the Worklet Runtime with the given id and returns its value. */
+export function runOnRuntimeSyncWithId<Args extends unknown[], ReturnValue>(
+  runtimeId: number,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): ReturnValue {
+  const onRuntime = (): ReturnValue => {
+    'worklet';
+    return worklet(...args);
+  };
+  return WorkletsModule.runOnRuntimeSyncWithId(
+    runtimeId,
+    createSerializable(onRuntime, false),
+    captureScheduleStack()
+  ) as ReturnValue;
+}
+
+/** Runs a worklet on the given Worklet Runtime and settles a promise with it. */
+export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
+  workletRuntime: WorkletRuntime,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): Promise<ReturnValue> {
+  return new Promise<ReturnValue>((resolve, reject) => {
+    const onRuntime = (): void => {
+      'worklet';
+      try {
+        resolve(worklet(...args));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    scheduleOnRuntime(workletRuntime, onRuntime);
+  });
+}
+
+/** Runs a worklet on the Worklet Runtime with the given id, as a promise. */
+export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
+  runtimeId: number,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): Promise<ReturnValue> {
+  return new Promise<ReturnValue>((resolve, reject) => {
+    const onRuntime = (): void => {
+      'worklet';
+      try {
+        resolve(worklet(...args));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    scheduleOnRuntimeWithId(runtimeId, onRuntime);
+  });
+}
+
+/** The handle of the UI Worklet Runtime. */
+export function getUIRuntimeHolder(): object {
+  return WorkletsModule.getUIRuntimeHolder();
+}
+
+/** The handle of the scheduler that owns the UI runtime's queues. */
+export function getUISchedulerHolder(): object {
+  return WorkletsModule.getUISchedulerHolder();
+}
+
+/**
+ * Stops a Worklet Runtime created with `abortable: true`.
+ *
+ * Returns whether the runtime was aborted; an unknown or already aborted
+ * runtime, and the UI Runtime, answer `false`.
+ */
+export function abortWorkletRuntime(runtimeId: number): boolean {
+  return WorkletsModule.abortWorkletRuntime(runtimeId);
+}
+
+function normalizeRuntimeConfig(
+  configOrName?: WorkletRuntimeConfig | string,
+  initializer?: () => void
+): NormalizedRuntimeConfig {
+  const config = toRuntimeConfig(configOrName, initializer);
+  const queue = config.queue;
+  const useLegacyCustomQueue =
+    queue === undefined && config.useDefaultQueue === false;
+  const customQueue = useLegacyCustomQueue
+    ? config.customQueue
+    : typeof queue === 'object' && queue !== null
+      ? queue
+      : undefined;
+  const enableEventLoop = config.enableEventLoop ?? true;
+  const enableLocking = config.enableLocking ?? true;
+  if (!enableLocking && enableEventLoop) {
+    throw new Error(
+      '[Worklets] The Event Loop cannot be enabled on a runtime without locking. Pass `enableEventLoop: false` together with `enableLocking: false`.'
+    );
+  }
+  assertPollingRate(config.animationQueuePollingRate);
+  return {
+    name: config.name ?? kDefaultRuntimeName,
+    initializer: config.initializer,
+    enableEventLoop,
+    enableLocking,
+    enableNetworking: config.enableNetworking ?? true,
+    abortable: config.abortable ?? false,
+    useDefaultQueue:
+      useLegacyCustomQueue || queue === undefined || queue === 'default',
+    customQueue,
+  };
+}
+
+function toRuntimeConfig(
+  configOrName?: WorkletRuntimeConfig | string,
+  initializer?: () => void
+): WorkletRuntimeConfig {
+  if (typeof configOrName === 'string') {
+    return { name: configOrName, initializer };
+  }
+  if (configOrName !== undefined) {
+    return configOrName;
+  }
+  return initializer === undefined ? {} : { initializer };
+}
+
+/**
+ * The animation-queue polling rate configures the native event loop, which owns
+ * the timing of that queue; the bridge call below has no parameter for it. It is
+ * still validated, so that a bad value fails loudly here instead of being
+ * silently ignored.
+ */
+function assertPollingRate(pollingRateMs: number | undefined): void {
+  if (pollingRateMs === undefined) {
+    return;
+  }
+  if (!Number.isFinite(pollingRateMs) || pollingRateMs <= 0) {
+    throw new Error(
+      `[Worklets] \`animationQueuePollingRate\` must be a positive number of milliseconds, got ${String(pollingRateMs)}.`
+    );
+  }
+}

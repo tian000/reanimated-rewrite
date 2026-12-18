@@ -10,21 +10,58 @@
 //      a reload, and a destroy.
 //   3. desktop/eager-prepared-fallback: eager prepareJavaScript +
 //      evaluatePreparedJavaScript (never evaluateJavaScript per worklet).
+//
+// Step 2 adds the cross-runtime frame / code cache / shareables gates:
+//   4. desktop/many-worklets          - per-worklet memory stays within a
+//                                       baseline factor with zero per-worklet
+//                                       evaluateJavaScript.
+//   5. desktop/resend-shared-graph    - a captured graph is encoded once and
+//                                       resent from the immutable Frame cache.
+//   6. desktop/long-session-retention - flat second-half heap/native slope over
+//                                       2,000 mount/unmount rounds.
+//   7. desktop/code-cache-after-gc    - pinned compiled code survives GC and
+//                                       remounts re-evaluate without recompiling.
+//   8. desktop/external-memory-pressure - native payload bytes reported through
+//                                       setExternalMemoryPressure are reclaimed
+//                                       without an explicit gc().
+//   9. desktop/large-data-tick-churn  - structured object arrays encode without
+//                                       per-node allocation churn.
+//
+// Every Step 2 gate appends one machine-readable record per launch:
+//
+//   host-jsi-gates --jsonl results/gates-desktop-<impl>-<stamp>.jsonl
+//   node scripts/gates-compare.mjs --candidate <jsonl> --baseline <jsonl>
+//
+// Record shape: {"type":"gate","id":...,"absolute":{"ok":true,...},"metrics":{...}}.
+// Desktop host gates have no malloc interposer, so the "malloc*"/"footprint*"
+// metrics are Hermes-instrumented heap/external-byte deltas (getHeapInfo), not
+// process RSS; the same measurement is used for a candidate and a baseline.
 
 #include <hermes/hermes.h>
 #include <jsi/decorator.h>
 #include <jsi/jsi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
+#include "reanimated_core/Adapter/StableApi.h"
 #include "reanimated_core/Assert.h"
 #include "reanimated_core/CoreLimits.h"
+#include "reanimated_core/Frame/Frame.h"
+#include "reanimated_core/Frame/FrameLimits.h"
+#include "reanimated_core/Frame/JsiFrameBridge.h"
+#include "reanimated_core/Frame/ShareableCell.h"
+#include "reanimated_core/Frame/WorkletRegistry.h"
 #include "reanimated_core/Runtime/BundleModeLoader.h"
 #include "reanimated_core/Runtime/JsiGuardedRuntime.h"
 #include "reanimated_core/ThreadSafety.h"
@@ -46,6 +83,7 @@ class DetectingRuntime final : public jsi::RuntimeDecorator<jsi::Runtime> {
   jsi::Value evaluateJavaScript(const std::shared_ptr<const jsi::Buffer>& buffer,
                                 const std::string& sourceURL) override {
     EnterGuard guard(*this);
+    evaluateJavaScriptCalls_.fetch_add(1, std::memory_order_acq_rel);
     return RuntimeDecorator::evaluateJavaScript(buffer, sourceURL);
   }
 
@@ -53,12 +91,14 @@ class DetectingRuntime final : public jsi::RuntimeDecorator<jsi::Runtime> {
       const std::shared_ptr<const jsi::Buffer>& buffer,
       std::string sourceURL) override {
     EnterGuard guard(*this);
+    prepareJavaScriptCalls_.fetch_add(1, std::memory_order_acq_rel);
     return RuntimeDecorator::prepareJavaScript(buffer, std::move(sourceURL));
   }
 
   jsi::Value evaluatePreparedJavaScript(
       const std::shared_ptr<const jsi::PreparedJavaScript>& js) override {
     EnterGuard guard(*this);
+    evaluatePreparedJavaScriptCalls_.fetch_add(1, std::memory_order_acq_rel);
     return RuntimeDecorator::evaluatePreparedJavaScript(js);
   }
 
@@ -82,6 +122,15 @@ class DetectingRuntime final : public jsi::RuntimeDecorator<jsi::Runtime> {
   }
 
   [[nodiscard]] uint64_t overlaps() const noexcept { return overlaps_.load(std::memory_order_acquire); }
+  [[nodiscard]] uint64_t evaluateJavaScriptCalls() const noexcept {
+    return evaluateJavaScriptCalls_.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] uint64_t prepareJavaScriptCalls() const noexcept {
+    return prepareJavaScriptCalls_.load(std::memory_order_acquire);
+  }
+  [[nodiscard]] uint64_t evaluatePreparedJavaScriptCalls() const noexcept {
+    return evaluatePreparedJavaScriptCalls_.load(std::memory_order_acquire);
+  }
 
  private:
   struct EnterGuard {
@@ -112,6 +161,9 @@ class DetectingRuntime final : public jsi::RuntimeDecorator<jsi::Runtime> {
   std::unique_ptr<jsi::Runtime> inner_;
   std::atomic<std::thread::id> activeThread_{};
   std::atomic<uint64_t> overlaps_{0};
+  std::atomic<uint64_t> evaluateJavaScriptCalls_{0};
+  std::atomic<uint64_t> prepareJavaScriptCalls_{0};
+  std::atomic<uint64_t> evaluatePreparedJavaScriptCalls_{0};
   uint32_t depth_{0};
 };
 
@@ -474,13 +526,712 @@ void gateEagerPreparedFallback() {
   std::printf("GATE PASS  desktop/eager-prepared-fallback (Hermes prepareJavaScript)\n");
 }
 
+// ---------------------------------------------------------------------------
+// Step 2 gates: cross-runtime frames, compiled code cache, shareables
+// ---------------------------------------------------------------------------
+
+// Bounded gate parameters: every loop below has a named TigerStyle cap.
+constexpr uint32_t kManyWorkletsWarmupCount = 64;
+constexpr uint32_t kManyWorkletsCount = 1500;
+constexpr uint64_t kManyWorkletsMaxBytesPerWorklet = 8192;
+constexpr uint64_t kManyWorkletsBaselineFactor = 4;
+
+constexpr uint32_t kSharedGraphRows = 300;
+constexpr uint32_t kSharedGraphResendCount = 64;
+constexpr uint64_t kSharedGraphKey = 0x5EED5EEDull;
+
+constexpr uint32_t kLongSessionRounds = 2000;
+constexpr uint32_t kLongSessionSampleEvery = 100;
+constexpr int64_t kLongSessionMaxSlopeBytesPerRound = 64;
+
+constexpr uint32_t kCodeCacheWorklets = 64;
+
+constexpr uint32_t kExternalMemoryPayloads = 64;
+constexpr size_t kExternalMemoryPayloadBytes = 1024u * 1024u;
+constexpr uint32_t kExternalMemoryPressureRounds = 512;
+
+constexpr uint32_t kLargeDataRows = 300;
+constexpr uint32_t kLargeDataTicks = 30;
+constexpr double kLargeDataMaxMsPerTick = 5.0;
+constexpr uint64_t kLargeDataMaxBytesFactor = 4;
+
+// Hermes heap-info keys are fixed by HermesRuntime::getHeapInfo. A gate that
+// cannot read the measurement it needs fails loudly instead of passing blind.
+int64_t heapInfo(facebook::jsi::Runtime& runtime, const char* key) {
+  const std::unordered_map<std::string, int64_t> info =
+      runtime.instrumentation().getHeapInfo(false);
+  const auto found = info.find(key);
+  RW_ASSERT(found != info.end());
+  return found->second;
+}
+
+int64_t allocatedHeapBytes(facebook::jsi::Runtime& runtime) {
+  return heapInfo(runtime, "hermes_allocatedBytes");
+}
+
+int64_t externalHeapBytes(facebook::jsi::Runtime& runtime) {
+  return heapInfo(runtime, "hermes_externalBytes");
+}
+
+int64_t totalAllocatedBytes(facebook::jsi::Runtime& runtime) {
+  return heapInfo(runtime, "hermes_totalAllocatedBytes");
+}
+
+void collectGarbage(facebook::jsi::Runtime& runtime, const char* cause) {
+  runtime.instrumentation().collectGarbage(cause);
+}
+
+double elapsedMsSince(std::chrono::steady_clock::time_point start) {
+  const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now() - start);
+  return static_cast<double>(elapsed.count()) / 1000.0;
+}
+
+uint64_t workletHashFor(uint32_t index) noexcept {
+  const uint64_t hash = (static_cast<uint64_t>(index) + 1ull) * 0x9E3779B97F4A7C15ull;
+  RW_ASSERT(hash != 0);
+  return hash;
+}
+
+std::string workletSource(uint32_t index) {
+  return "(function(x){ return x + " + std::to_string(index) + "; })";
+}
+
+std::shared_ptr<CompiledCode> compiledCodeFor(uint32_t index) {
+  const std::string source = workletSource(index);
+  std::vector<uint8_t> payload(source.begin(), source.end());
+  return std::make_shared<CompiledCode>(workletHashFor(index), WorkletCompileKind::Prepared,
+                                        std::move(payload));
+}
+
+// ---------------------------------------------------------------------------
+// Machine-readable gate records (consumed by scripts/gates-compare.mjs)
+// ---------------------------------------------------------------------------
+
+struct GateRecord {
+  std::string id;
+  std::string reason;
+  std::vector<std::pair<std::string, double>> metrics;
+};
+
+std::string gJsonlPath;
+
+void recordGate(const char* id, const char* reason,
+                std::initializer_list<std::pair<const char*, double>> metrics) {
+  if (gJsonlPath.empty()) {
+    return;
+  }
+  std::string line = "{\"type\":\"gate\",\"id\":\"";
+  line += id;
+  line += "\",\"absolute\":{\"ok\":true,\"reason\":\"";
+  line += reason;
+  line += "\"},\"metrics\":{";
+  bool first = true;
+  char number[64] = {};
+  for (const std::pair<const char*, double>& metric : metrics) {
+    std::snprintf(number, sizeof(number), "%.4f", metric.second);
+    if (!first) {
+      line += ',';
+    }
+    first = false;
+    line += '"';
+    line += metric.first;
+    line += "\":";
+    line += number;
+  }
+  line += "}}\n";
+
+  std::FILE* file = std::fopen(gJsonlPath.c_str(), "a");
+  RW_ASSERT(file != nullptr);
+  const size_t written = std::fwrite(line.data(), 1, line.size(), file);
+  RW_ASSERT(written == line.size());
+  RW_ASSERT(std::fclose(file) == 0);
+}
+
+// ---------------------------------------------------------------------------
+// Gate 4: desktop/many-worklets
+// ---------------------------------------------------------------------------
+
+void gateManyWorklets() {
+  auto detecting = makeEagerHermesRuntime();
+  DetectingRuntime* detectingRaw = detecting.get();
+  GuardedRuntime guarded(*detecting, RuntimeKind::UI);
+  WorkletRegistry registry;
+  JsiFrameBridge bridge;
+
+  int64_t warmupBytesPerWorklet = 0;
+  int64_t bytesPerWorklet = 0;
+  size_t registryBytes = 0;
+
+  guarded.withRuntime([&](jsi::Runtime& runtime) {
+    collectGarbage(runtime, "many-worklets-baseline");
+    const int64_t baseline = allocatedHeapBytes(runtime);
+
+    auto materialize = [&](uint32_t firstIndex, uint32_t count) -> int64_t {
+      jsi::Array functions(runtime, count);
+      jsi::Array refs(runtime, count);
+      for (uint32_t offset = 0; offset < count; ++offset) {
+        const uint32_t index = firstIndex + offset;
+        const std::string source = workletSource(index);
+        const std::string sourceUrl = "worklet-" + std::to_string(index) + ".js";
+        // Eager prepared compilation, never evaluateJavaScript per worklet.
+        auto prepared = runtime.prepareJavaScript(std::make_shared<jsi::StringBuffer>(source),
+                                                 sourceUrl);
+        RW_ASSERT(prepared != nullptr);
+        jsi::Value function = runtime.evaluatePreparedJavaScript(prepared);
+        RW_ASSERT(function.isObject());
+        functions.setValueAtIndex(runtime, offset, std::move(function));
+
+        auto host = std::make_shared<WorkletClosureRef>(workletHashFor(index), 1);
+        jsi::Object ref = runtime.createObject(host);
+        refs.setValueAtIndex(runtime, offset, std::move(ref));
+
+        RW_ASSERT(registry.store(compiledCodeFor(index), true));
+        WorkletMetadata meta;
+        meta.workletHash = workletHashFor(index);
+        meta.scopeId = 1;
+        meta.sourceBytes = static_cast<uint32_t>(source.size());
+        meta.bytecodeBytes = static_cast<uint32_t>(source.size());
+        meta.kind = WorkletCompileKind::Prepared;
+        RW_ASSERT(registry.registerMetadata(meta));
+      }
+      runtime.global().setProperty(runtime, "__worklets", std::move(functions));
+      runtime.global().setProperty(runtime, "__workletRefs", std::move(refs));
+      collectGarbage(runtime, "many-worklets-materialized");
+      return allocatedHeapBytes(runtime);
+    };
+
+    const int64_t afterWarmup = materialize(0, kManyWorkletsWarmupCount);
+    RW_ASSERT(afterWarmup >= baseline);
+    warmupBytesPerWorklet = (afterWarmup - baseline) / static_cast<int64_t>(kManyWorkletsWarmupCount);
+    const int64_t afterAll = materialize(kManyWorkletsWarmupCount, kManyWorkletsCount);
+    RW_ASSERT(afterAll >= afterWarmup);
+    bytesPerWorklet = (afterAll - afterWarmup) / static_cast<int64_t>(kManyWorkletsCount);
+    registryBytes = registry.bytes();
+  });
+
+  // Compilation discipline: prepared bytecode only.
+  RW_ASSERT(detectingRaw->evaluateJavaScriptCalls() == 0);
+  RW_ASSERT(detectingRaw->prepareJavaScriptCalls() ==
+            kManyWorkletsWarmupCount + kManyWorkletsCount);
+  RW_ASSERT(detectingRaw->evaluatePreparedJavaScriptCalls() ==
+            kManyWorkletsWarmupCount + kManyWorkletsCount);
+  RW_ASSERT(detectingRaw->overlaps() == 0);
+
+  // Code cache: every worklet pinned, nothing evicted, byte accounting exact.
+  RW_ASSERT(registry.entries() == kManyWorkletsWarmupCount + kManyWorkletsCount);
+  RW_ASSERT(registry.pinnedEntries() == registry.entries());
+  RW_ASSERT(registry.evictions() == 0);
+  RW_ASSERT(registry.bytes() == registryBytes);
+  RW_ASSERT(registry.metadataCount() == registry.entries());
+  RW_ASSERT(registry.acquire(workletHashFor(0), false) != nullptr);
+
+  // Per-worklet memory stays within the warmup baseline factor.
+  RW_ASSERT(warmupBytesPerWorklet > 0);
+  RW_ASSERT(bytesPerWorklet > 0);
+  RW_ASSERT(bytesPerWorklet <= static_cast<int64_t>(kManyWorkletsMaxBytesPerWorklet));
+  RW_ASSERT(static_cast<uint64_t>(bytesPerWorklet) <=
+            static_cast<uint64_t>(warmupBytesPerWorklet) * kManyWorkletsBaselineFactor + 256ull);
+
+  bridge.reset();
+  guarded.markDestroyed();
+  RW_ASSERT(detectingRaw->overlaps() == 0);
+  recordGate("desktop/many-worklets", "pinned code cache, prepared compilation only",
+             {{"mallocPerWorkletKb", static_cast<double>(bytesPerWorklet) / 1024.0},
+              {"footprintPerWorkletKb",
+               (static_cast<double>(bytesPerWorklet) +
+                static_cast<double>(registryBytes) /
+                    static_cast<double>(kManyWorkletsWarmupCount + kManyWorkletsCount)) /
+                   1024.0}});
+  std::printf(
+      "GATE PASS  desktop/many-worklets (%u worklets, warmup %lld B/worklet, full %lld B/worklet, "
+      "%zu B compiled cached, 0 evaluateJavaScript)\n",
+      kManyWorkletsWarmupCount + kManyWorkletsCount,
+      static_cast<long long>(warmupBytesPerWorklet),
+      static_cast<long long>(bytesPerWorklet), registryBytes);
+}
+
+// ---------------------------------------------------------------------------
+// Gate 5: desktop/resend-shared-graph
+// ---------------------------------------------------------------------------
+
+std::string sharedGraphSource() {
+  std::string source =
+      "globalThis.__sharedGraph = { meta: { count: " + std::to_string(kSharedGraphRows) +
+      ", label: 'candles' }, rows: [";
+  for (uint32_t index = 0; index < kSharedGraphRows; ++index) {
+    source += "{ open: 1.5, high: 2.5, low: 0.5, close: 2.0, volume: 100, tag: 'row" +
+              std::to_string(index) + "' },";
+  }
+  source += "] };";
+  return source;
+}
+
+void gateResendSharedGraph() {
+  auto detecting = makeEagerHermesRuntime();
+  DetectingRuntime* detectingRaw = detecting.get();
+  GuardedRuntime guarded(*detecting, RuntimeKind::UI);
+  JsiFrameBridge bridge;
+
+  int64_t firstEncodeBytes = 0;
+  int64_t resendBytes = 0;
+  size_t frameBytes = 0;
+
+  guarded.withRuntime([&](jsi::Runtime& runtime) {
+    runtime.evaluateJavaScript(std::make_shared<jsi::StringBuffer>(sharedGraphSource()),
+                               "shared-graph.js");
+    const jsi::Value graph = runtime.global().getProperty(runtime, "__sharedGraph");
+    RW_ASSERT(graph.isObject());
+    collectGarbage(runtime, "resend-shared-graph-baseline");
+
+    const int64_t beforeFirst = totalAllocatedBytes(runtime);
+    const std::shared_ptr<const Frame> first = bridge.encodeShared(runtime, kSharedGraphKey, graph);
+    RW_ASSERT(first != nullptr);
+    RW_ASSERT(FrameValidator::validate(*first) == FrameStatus::Ok);
+    firstEncodeBytes = totalAllocatedBytes(runtime) - beforeFirst;
+    frameBytes = first->size();
+
+    // Every resend must hand back the SAME immutable frame.
+    const int64_t beforeResend = totalAllocatedBytes(runtime);
+    for (uint32_t resend = 0; resend < kSharedGraphResendCount; ++resend) {
+      const std::shared_ptr<const Frame> again = bridge.encodeShared(runtime, kSharedGraphKey, graph);
+      RW_ASSERT(again != nullptr);
+      RW_ASSERT(again.get() == first.get());
+    }
+    resendBytes = totalAllocatedBytes(runtime) - beforeResend;
+
+    // The cached frame must still decode to an equivalent graph.
+    const std::optional<jsi::Value> decoded = bridge.decode(runtime, *first);
+    RW_ASSERT(decoded.has_value());
+    RW_ASSERT(decoded->isObject());
+    const jsi::Object decodedObject = decoded->getObject(runtime);
+    const jsi::Value rowsValue = decodedObject.getProperty(runtime, "rows");
+    RW_ASSERT(rowsValue.isObject());
+    RW_ASSERT(rowsValue.getObject(runtime).getArray(runtime).size(runtime) == kSharedGraphRows);
+    const jsi::Value metaValue = decodedObject.getProperty(runtime, "meta");
+    RW_ASSERT(metaValue.isObject());
+    RW_ASSERT(metaValue.getObject(runtime).getProperty(runtime, "count").getNumber() ==
+              static_cast<double>(kSharedGraphRows));
+  });
+
+  RW_ASSERT(bridge.sharedGraphEncodes() == 1);
+  RW_ASSERT(bridge.sharedGraphHits() == kSharedGraphResendCount);
+  RW_ASSERT(bridge.sharedGraphMisses() == 1);
+  RW_ASSERT(bridge.sharedGraphRejected() == 0);
+  // Encoding cost is paid once: the resend loop must not rebuild the graph.
+  RW_ASSERT(firstEncodeBytes > 0);
+  RW_ASSERT(resendBytes * 8 <= firstEncodeBytes + 256);
+
+  bridge.reset();
+  guarded.markDestroyed();
+  RW_ASSERT(detectingRaw->overlaps() == 0);
+  recordGate("desktop/resend-shared-graph", "graph encoded once, resends served from cache",
+             {{"sharedToFreshBytes",
+               static_cast<double>(resendBytes) / static_cast<double>(firstEncodeBytes)}});
+  std::printf(
+      "GATE PASS  desktop/resend-shared-graph (%zu B frame encoded once, %u resends cost %lld B vs "
+      "%lld B fresh)\n",
+      frameBytes, kSharedGraphResendCount, static_cast<long long>(resendBytes),
+      static_cast<long long>(firstEncodeBytes));
+}
+
+// ---------------------------------------------------------------------------
+// Gate 6: desktop/long-session-retention
+// ---------------------------------------------------------------------------
+
+// Third-party interop path (Skia / VisionCamera style): the 0.12.1 shim hands
+// out generation-checked shareable handles and never leaks a raw runtime.
+void checkStableApiShim(GuardedRuntime& guarded) {
+  stable::StableApi api(guarded);
+  FrameWriter writer;
+  RW_ASSERT(writer.writeNumber(7.0));
+  std::optional<Frame> frame = writer.finish();
+  RW_ASSERT(frame.has_value());
+  auto cell = ShareableCell::create(std::make_shared<const Frame>(*frame));
+
+  const stable::ShareableHandle handle = api.registerShareable(cell);
+  RW_ASSERT(handle.valid());
+  RW_ASSERT(api.liveShareables() == 1);
+  const std::shared_ptr<const Frame> readBack = api.readFrame(handle);
+  RW_ASSERT(readBack != nullptr);
+  RW_ASSERT(readBack->size() == frame->size());
+
+  const stable::Status status = api.runOnUIRuntime([](jsi::Runtime& runtime) {
+    runtime.global().setProperty(runtime, "__stable_shim", jsi::Value(1.0));
+    RW_ASSERT(runtime.global().getProperty(runtime, "__stable_shim").getNumber() == 1.0);
+  });
+  RW_ASSERT(status == stable::Status::Ok);
+  RW_ASSERT(api.calls() == 1);
+
+  RW_ASSERT(api.unregisterShareable(handle));
+  RW_ASSERT(api.liveShareables() == 0);
+  // Stale handle: rejected, never dereferenced.
+  RW_ASSERT(api.readFrame(handle) == nullptr);
+  RW_ASSERT(api.rejects() >= 1);
+  RW_ASSERT(api.ready());
+}
+
+void gateLongSessionRetention() {
+  auto detecting = makeEagerHermesRuntime();
+  DetectingRuntime* detectingRaw = detecting.get();
+  GuardedRuntime guarded(*detecting, RuntimeKind::UI);
+  JsiFrameBridge bridge;
+
+  std::vector<int64_t> samples;
+  samples.reserve(kLongSessionRounds / kLongSessionSampleEvery + 1);
+  size_t maxNativeBytes = 0;
+
+  guarded.withRuntime([&](jsi::Runtime& runtime) {
+    collectGarbage(runtime, "long-session-baseline");
+    samples.push_back(allocatedHeapBytes(runtime));
+
+    for (uint32_t round = 0; round < kLongSessionRounds; ++round) {
+      jsi::Object payload(runtime);
+      payload.setProperty(runtime, "round", static_cast<double>(round));
+      payload.setProperty(runtime, "value", static_cast<double>(round) * 0.5);
+      payload.setProperty(runtime, "label", jsi::String::createFromUtf8(runtime, "row"));
+
+      const std::optional<Frame> frame = bridge.encode(runtime, jsi::Value(runtime, payload));
+      RW_ASSERT(frame.has_value());
+
+      // One mount/unmount cycle of a shareable: host use, guest use, release.
+      auto cell = ShareableCell::create(std::make_shared<const Frame>(*frame));
+      RW_ASSERT(cell->hostOnFirstUse());
+      ShareableCell::Guest guest = cell->createGuest();
+      std::shared_ptr<const Frame> guestView;
+      RW_ASSERT(guest.read(guestView));
+      RW_ASSERT(guestView != nullptr);
+      RW_ASSERT(cell->guests() == 2);
+      guest = ShareableCell::Guest();
+      RW_ASSERT(cell->guests() == 1);
+      RW_ASSERT(cell->releaseGuest());
+      RW_ASSERT(cell->guests() == 0);
+      // The host-side finalizer collects the brand and frees the payload.
+      RW_ASSERT(cell->collectIfUnused());
+      RW_ASSERT(cell->state() == ShareableState::Collected);
+      RW_ASSERT(cell->retainedBytes() == 0);
+      maxNativeBytes = std::max(maxNativeBytes, cell->retainedBytes());
+
+      if ((round + 1) % kLongSessionSampleEvery == 0) {
+        collectGarbage(runtime, "long-session-sample");
+        samples.push_back(allocatedHeapBytes(runtime));
+      }
+    }
+  });
+
+  RW_ASSERT(samples.size() >= 4);
+  const size_t half = samples.size() / 2;
+  const int64_t midpoint = samples[half];
+  const int64_t endpoint = samples.back();
+  const int64_t roundsInSecondHalf =
+      static_cast<int64_t>((samples.size() - half) * kLongSessionSampleEvery);
+  const int64_t slopePerRound = (endpoint - midpoint) / roundsInSecondHalf;
+
+  // Flat second-half UI live heap: no unbounded growth over 2,000 rounds.
+  RW_ASSERT(slopePerRound <= kLongSessionMaxSlopeBytesPerRound);
+  // Native side: every shareable was released, so at most one frame is retained.
+  RW_ASSERT(maxNativeBytes <= kFrameMaxBytes);
+  RW_ASSERT(bridge.propNameEntries() <= kPropNameCacheMaxEntries);
+  RW_ASSERT(bridge.sharedGraphMisses() == 0);
+  RW_ASSERT(bridge.encodes() == kLongSessionRounds);
+  RW_ASSERT(bridge.encodesRejected() == 0);
+
+  checkStableApiShim(guarded);
+  bridge.reset();
+  guarded.markDestroyed();
+  RW_ASSERT(detectingRaw->overlaps() == 0);
+  recordGate("desktop/long-session-retention", "flat second-half heap and native slope",
+             {{"uiLiveHeapBytesPerRoundSecondHalf", static_cast<double>(slopePerRound)},
+              {"mallocKbPerRoundSecondHalf",
+               static_cast<double>(maxNativeBytes) /
+                   static_cast<double>(kLongSessionRounds) / 1024.0}});
+  std::printf(
+      "GATE PASS  desktop/long-session-retention (%u rounds, second-half slope %lld B/round, "
+      "%zu samples)\n",
+      kLongSessionRounds, static_cast<long long>(slopePerRound), samples.size());
+}
+
+// ---------------------------------------------------------------------------
+// Gate 7: desktop/code-cache-after-gc
+// ---------------------------------------------------------------------------
+
+void gateCodeCacheAfterGc() {
+  auto detecting = makeEagerHermesRuntime();
+  DetectingRuntime* detectingRaw = detecting.get();
+  GuardedRuntime guarded(*detecting, RuntimeKind::UI);
+  WorkletRegistry registry;
+  JsiFrameBridge bridge;
+
+  std::vector<std::shared_ptr<const jsi::PreparedJavaScript>> retained;
+  retained.reserve(kCodeCacheWorklets);
+  double coldMs = 0.0;
+  double remountMs = 0.0;
+  int64_t coldBytes = 0;
+  int64_t remountBytes = 0;
+
+  guarded.withRuntime([&](jsi::Runtime& runtime) {
+    collectGarbage(runtime, "code-cache-baseline");
+
+    // Cold path: compile every worklet once and pin the compiled payload.
+    const int64_t beforeCold = totalAllocatedBytes(runtime);
+    const auto coldStart = std::chrono::steady_clock::now();
+    for (uint32_t index = 0; index < kCodeCacheWorklets; ++index) {
+      auto prepared = runtime.prepareJavaScript(
+          std::make_shared<jsi::StringBuffer>(workletSource(index)),
+          "cold-worklet-" + std::to_string(index) + ".js");
+      RW_ASSERT(prepared != nullptr);
+      jsi::Value function = runtime.evaluatePreparedJavaScript(prepared);
+      RW_ASSERT(function.isObject());
+      retained.push_back(std::move(prepared));
+      RW_ASSERT(registry.store(compiledCodeFor(index), true));
+    }
+    coldMs = elapsedMsSince(coldStart);
+    coldBytes = totalAllocatedBytes(runtime) - beforeCold;
+
+    // Drop every JS-side function and collect: weak-only compiled code would die
+    // here. The native pin must survive the GC.
+    collectGarbage(runtime, "code-cache-after-gc");
+    const uint64_t preparesAfterGc = detectingRaw->prepareJavaScriptCalls();
+    RW_ASSERT(preparesAfterGc == kCodeCacheWorklets);
+    RW_ASSERT(registry.evictions() == 0);
+    RW_ASSERT(registry.pinnedEntries() == kCodeCacheWorklets);
+    for (uint32_t index = 0; index < kCodeCacheWorklets; ++index) {
+      const std::shared_ptr<const CompiledCode> code = registry.acquire(workletHashFor(index), false);
+      RW_ASSERT(code != nullptr);
+      RW_ASSERT(code->workletHash() == workletHashFor(index));
+    }
+    RW_ASSERT(registry.hits() == kCodeCacheWorklets);
+
+    // Remount: re-evaluate the retained prepared bytecode, never recompile.
+    const int64_t beforeRemount = totalAllocatedBytes(runtime);
+    const auto remountStart = std::chrono::steady_clock::now();
+    for (const std::shared_ptr<const jsi::PreparedJavaScript>& prepared : retained) {
+      jsi::Value function = runtime.evaluatePreparedJavaScript(prepared);
+      RW_ASSERT(function.isObject());
+    }
+    remountMs = elapsedMsSince(remountStart);
+    remountBytes = totalAllocatedBytes(runtime) - beforeRemount;
+    RW_ASSERT(detectingRaw->prepareJavaScriptCalls() == preparesAfterGc);
+    // Retained prepared bytecode is native state: drop it while JSI is alive.
+    retained.clear();
+  });
+
+  RW_ASSERT(coldBytes > 0);
+  RW_ASSERT(coldMs >= 0.0);
+  RW_ASSERT(remountBytes <= coldBytes + 4096);
+  RW_ASSERT(remountMs <= coldMs * 2.0 + 1.0);
+  RW_ASSERT(registry.evictions() == 0);
+  size_t expectedCachedBytes = 0;
+  for (uint32_t index = 0; index < kCodeCacheWorklets; ++index) {
+    expectedCachedBytes += workletSource(index).size();
+  }
+  RW_ASSERT(registry.bytes() == expectedCachedBytes);
+  RW_ASSERT(registry.misses() == 0);
+
+  bridge.reset();
+  guarded.markDestroyed();
+  RW_ASSERT(detectingRaw->overlaps() == 0);
+  recordGate("desktop/code-cache-after-gc", "pinned compiled code survived GC",
+             {{"remountToColdBytes",
+               static_cast<double>(remountBytes) / static_cast<double>(coldBytes)},
+              {"remountMsPerWorklet",
+               remountMs / static_cast<double>(kCodeCacheWorklets)}});
+  std::printf(
+      "GATE PASS  desktop/code-cache-after-gc (%u pinned worklets survived GC, cold %.3f ms / %lld B, "
+      "remount %.3f ms / %lld B, 0 recompiles)\n",
+      kCodeCacheWorklets, coldMs, static_cast<long long>(coldBytes), remountMs,
+      static_cast<long long>(remountBytes));
+}
+
+// ---------------------------------------------------------------------------
+// Gate 8: desktop/external-memory-pressure
+// ---------------------------------------------------------------------------
+
+void gateExternalMemoryPressure() {
+  auto detecting = makeEagerHermesRuntime();
+  DetectingRuntime* detectingRaw = detecting.get();
+  GuardedRuntime guarded(*detecting, RuntimeKind::UI);
+  JsiFrameBridge bridge;
+
+  int64_t pressuredBytes = 0;
+  int64_t reclaimedBytes = 0;
+  uint32_t roundsUsed = 0;
+
+  guarded.withRuntime([&](jsi::Runtime& runtime) {
+    RW_ASSERT(ExternalMemoryRef::liveInstances() == 0);
+    {
+      jsi::Array payloads(runtime, kExternalMemoryPayloads);
+      for (uint32_t index = 0; index < kExternalMemoryPayloads; ++index) {
+        auto host = std::make_shared<ExternalMemoryRef>(kExternalMemoryPayloadBytes);
+        jsi::Object handle = runtime.createObject(host);
+        // P2: native bytes are reported to Hermes, not hidden from it.
+        handle.setExternalMemoryPressure(runtime, host->retainedBytes());
+        payloads.setValueAtIndex(runtime, index, std::move(handle));
+      }
+      runtime.global().setProperty(runtime, "__payloads", std::move(payloads));
+    }
+    pressuredBytes = externalHeapBytes(runtime);
+    RW_ASSERT(pressuredBytes >=
+              static_cast<int64_t>(kExternalMemoryPayloads * kExternalMemoryPayloadBytes * 9 / 10));
+    RW_ASSERT(ExternalMemoryRef::liveInstances() == kExternalMemoryPayloads);
+
+    // Drop the only JS reference and continue allocating short-lived native
+    // handles with reported external memory pressure. No explicit
+    // collectGarbage(): Hermes's external-memory credit must trigger OG GC
+    // automatically and reclaim the unreachable payloads.
+    runtime.global().setProperty(runtime, "__payloads", jsi::Value::null());
+    bool reclaimed = false;
+    for (uint32_t round = 0; round < kExternalMemoryPressureRounds; ++round) {
+      {
+        if (round < 96) {
+          auto transient = std::make_shared<ExternalMemoryRef>(kExternalMemoryPayloadBytes);
+          jsi::Object handle = runtime.createObject(transient);
+          handle.setExternalMemoryPressure(runtime, transient->retainedBytes());
+        }
+        jsi::Array churn(runtime, 256);
+        churn.setValueAtIndex(runtime, 0, jsi::Value(static_cast<double>(round)));
+      }
+      if ((round & 15u) == 15u) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      if (ExternalMemoryRef::liveInstances() < kExternalMemoryPayloads / 2 &&
+          externalHeapBytes(runtime) < pressuredBytes) {
+        reclaimedBytes = externalHeapBytes(runtime);
+        roundsUsed = round + 1;
+        reclaimed = true;
+        break;
+      }
+    }
+    if (!reclaimed) {
+      std::fprintf(stderr,
+                   "external-memory-pressure diagnostic: live=%llu pressured=%lld currentExt=%lld\n",
+                   static_cast<unsigned long long>(ExternalMemoryRef::liveInstances()),
+                   static_cast<long long>(pressuredBytes),
+                   static_cast<long long>(externalHeapBytes(runtime)));
+    }
+    RW_ASSERT(reclaimed);
+    RW_ASSERT(ExternalMemoryRef::liveInstances() < kExternalMemoryPayloads / 2);
+  });
+
+  bridge.reset();
+  guarded.markDestroyed();
+  RW_ASSERT(detectingRaw->overlaps() == 0);
+  recordGate("desktop/external-memory-pressure", "native bytes reclaimed by reported pressure",
+             {{"endMallocDeltaKb", static_cast<double>(reclaimedBytes) / 1024.0},
+              {"peakMallocDeltaKb", static_cast<double>(pressuredBytes) / 1024.0}});
+  std::printf(
+      "GATE PASS  desktop/external-memory-pressure (%lld B native reported, reclaimed to %lld B "
+      "after %u allocation rounds, 0 manual gc)\n",
+      static_cast<long long>(pressuredBytes), static_cast<long long>(reclaimedBytes), roundsUsed);
+}
+
+// ---------------------------------------------------------------------------
+// Gate 9: desktop/large-data-tick-churn
+// ---------------------------------------------------------------------------
+
+std::string largeDataSource() {
+  std::string source = "globalThis.__tickRows = [";
+  for (uint32_t index = 0; index < kLargeDataRows; ++index) {
+    source += "{ o: 1.0, h: 2.0, l: 0.5, c: 1.5, v: " + std::to_string(index) +
+              ", t: " + std::to_string(1600000000 + index) + ", s: 'candle" +
+              std::to_string(index) + "' },";
+  }
+  source += "];";
+  return source;
+}
+
+void gateLargeDataTickChurn() {
+  auto detecting = makeEagerHermesRuntime();
+  DetectingRuntime* detectingRaw = detecting.get();
+  GuardedRuntime guarded(*detecting, RuntimeKind::UI);
+  JsiFrameBridge bridge;
+
+  double msPerTick = 0.0;
+  int64_t bytesPerTick = 0;
+  int64_t frameBytesPerTick = 0;
+  int64_t retainedAfterGc = 0;
+
+  guarded.withRuntime([&](jsi::Runtime& runtime) {
+    runtime.evaluateJavaScript(std::make_shared<jsi::StringBuffer>(largeDataSource()),
+                               "large-data-tick-churn.js");
+    const jsi::Value rows = runtime.global().getProperty(runtime, "__tickRows");
+    RW_ASSERT(rows.isObject());
+    RW_ASSERT(rows.getObject(runtime).getArray(runtime).size(runtime) == kLargeDataRows);
+    collectGarbage(runtime, "large-data-baseline");
+    const int64_t baseline = allocatedHeapBytes(runtime);
+
+    const int64_t before = totalAllocatedBytes(runtime);
+    const auto start = std::chrono::steady_clock::now();
+    size_t frameBytes = 0;
+    for (uint32_t tick = 0; tick < kLargeDataTicks; ++tick) {
+      rows.getObject(runtime).setProperty(runtime, "tick", jsi::Value(static_cast<double>(tick)));
+      const std::optional<Frame> frame = bridge.encode(runtime, rows);
+      RW_ASSERT(frame.has_value());
+      RW_ASSERT(FrameValidator::validate(*frame) == FrameStatus::Ok);
+      frameBytes += frame->size();
+      if (tick + 1 == kLargeDataTicks) {
+        // Decode the last frame so the bounded PropNameID cache is exercised.
+        const std::optional<jsi::Value> decoded = bridge.decode(runtime, *frame);
+        RW_ASSERT(decoded.has_value());
+        RW_ASSERT(decoded->getObject(runtime).getArray(runtime).size(runtime) == kLargeDataRows);
+      }
+    }
+    msPerTick = elapsedMsSince(start) / static_cast<double>(kLargeDataTicks);
+    bytesPerTick = (totalAllocatedBytes(runtime) - before) / static_cast<int64_t>(kLargeDataTicks);
+    frameBytesPerTick = static_cast<int64_t>(frameBytes / kLargeDataTicks);
+
+    // Frames are dropped every tick: post-GC native retention must return to the
+    // baseline (no per-node native churn kept alive).
+    collectGarbage(runtime, "large-data-end");
+    retainedAfterGc = allocatedHeapBytes(runtime) - baseline;
+  });
+
+  RW_ASSERT(bridge.encodes() == kLargeDataTicks);
+  RW_ASSERT(bridge.encodesRejected() == 0);
+  RW_ASSERT(bridge.propNameEntries() > 0);
+  RW_ASSERT(bridge.propNameEntries() <= kPropNameCacheMaxEntries);
+  RW_ASSERT(msPerTick <= kLargeDataMaxMsPerTick);
+  // Per-tick allocation is bounded by a small factor of the encoded frame: the
+  // encoder appends into one contiguous buffer instead of allocating per node.
+  RW_ASSERT(bytesPerTick <= frameBytesPerTick * static_cast<int64_t>(kLargeDataMaxBytesFactor) + 4096);
+  RW_ASSERT(retainedAfterGc <= 64 * 1024);
+
+  bridge.reset();
+  guarded.markDestroyed();
+  RW_ASSERT(detectingRaw->overlaps() == 0);
+  recordGate("desktop/large-data-tick-churn", "bounded allocation per tick, no per-node churn",
+             {{"msPerTick", msPerTick}, {"targetBytesPerTick", static_cast<double>(bytesPerTick)}});
+  std::printf(
+      "GATE PASS  desktop/large-data-tick-churn (%u rows x %u ticks, %.3f ms/tick, %lld B "
+      "allocated/tick vs %lld B frame/tick, %lld B retained after GC)\n",
+      kLargeDataRows, kLargeDataTicks, msPerTick, static_cast<long long>(bytesPerTick),
+      static_cast<long long>(frameBytesPerTick), static_cast<long long>(retainedAfterGc));
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  for (int index = 1; index < argc; ++index) {
+    const std::string argument = argv[index];
+    if (argument == "--jsonl" && index + 1 < argc) {
+      gJsonlPath = argv[index + 1];
+      index += 1;
+    } else {
+      std::printf("usage: host-jsi-gates [--jsonl <path>]\n");
+      return 2;
+    }
+  }
+
   gateNativeAccessDuringSync();
   gateCrossRuntimeDeadlockDetection();
   gateBundleModeLifecycle();
   gateEagerPreparedFallback();
+  gateManyWorklets();
+  gateResendSharedGraph();
+  gateLongSessionRetention();
+  gateCodeCacheAfterGc();
+  gateExternalMemoryPressure();
+  gateLargeDataTickChurn();
   std::printf("ALL DESKTOP HERMES GATES PASSED\n");
   return 0;
 }

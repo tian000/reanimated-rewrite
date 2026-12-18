@@ -13,10 +13,10 @@
     "bundleMode",
     "android",
     "RNWorklets.podspec",
-    "plugin.js"
+    "plugin.js",
+    "mock.js"
   ],
   "scripts": {
-    "generate": "node scripts/generate-stubs.mjs",
     "check-surface": "node ../worklets-api/scripts/check-surface.ts src/index.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "npm run typecheck && npm run check-surface"
