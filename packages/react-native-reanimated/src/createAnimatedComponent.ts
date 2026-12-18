@@ -109,7 +109,18 @@ const inertResponderHandler = (): boolean => false;
 
 /** Resolves animated styles/props of `props` into plain values. */
 export function resolveAnimatedProps(props: AnyProps): AnyProps {
-  const { style, animatedProps, entering, exiting, layout, ...rest } = props;
+  const {
+    style,
+    animatedProps,
+    entering,
+    exiting,
+    layout,
+    sharedTransitionTag,
+    sharedTransitionStyle,
+    ...rest
+  } = props;
+  void sharedTransitionTag;
+  void sharedTransitionStyle;
   const resolved: AnyProps = { ...rest };
   if (style !== undefined) {
     // Animated components always hand the host an array: a single style object
@@ -177,6 +188,38 @@ function collectInlineSharedValues(props: AnyProps): unknown[] {
 
 let nextInlineListenerId = 1;
 
+function resolveJestInlineEntry(value: unknown): unknown {
+  if (isSharedValue(value)) {
+    return String(value.value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => resolveJestInlineEntry(entry));
+  }
+  if (value !== null && typeof value === 'object' && !isAnimatedStyleHandle(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = resolveJestInlineEntry(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+const jestLiveInlineMap = new WeakMap<object, () => StyleProps>();
+
+function readLiveInlineStyle(props: AnyProps): StyleProps {
+  const out: StyleProps = {};
+  for (const entry of flattenStyles(props.style)) {
+    if (!isAnimatedStyleHandle(entry) && entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
+      const resolved = resolveInlineSharedValues(entry);
+      if (resolved !== null && typeof resolved === 'object' && !Array.isArray(resolved)) {
+        Object.assign(out, resolved as StyleProps);
+      }
+    }
+  }
+  return out;
+}
+
 /** Resolved style object of a rendered animated component (`getAnimatedStyle`). */
 export function resolvedStyleOf(component: unknown): StyleProps {
   const props = (component as { props?: AnyProps })?.props;
@@ -192,9 +235,16 @@ export function resolvedStyleOf(component: unknown): StyleProps {
   }
   const jestInline = props.jestInlineStyle as unknown;
   if (jestInline !== null && typeof jestInline === 'object') {
-    for (const entry of flattenStyles(jestInline)) {
-      if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
-        Object.assign(flattened, entry as StyleProps);
+    const liveReader = jestLiveInlineMap.get(jestInline as object);
+    if (liveReader !== undefined) {
+      Object.assign(flattened, liveReader());
+    } else {
+      for (const entry of flattenStyles(jestInline)) {
+        if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
+          for (const [k, v] of Object.entries(entry as Record<string, unknown>)) {
+            flattened[k] = isSharedValue(v) ? v.value : v;
+          }
+        }
       }
     }
   }
@@ -278,6 +328,150 @@ const componentName = (Component: unknown): string =>
   (Component as { name?: string })?.name ??
   'Component';
 
+let nextWebExitingId = 1;
+
+interface DomElementLike {
+  style: Record<string, string>;
+  parentNode: { insertBefore(n: unknown, ref: unknown): void; appendChild(n: unknown): void } | null;
+  firstChild: unknown;
+  cloneNode(deep: boolean): DomElementLike;
+  appendChild(child: unknown): void;
+  remove(): void;
+  getAnimations?: () => Array<{
+    playState?: string;
+    animationName?: string;
+    effect?: { getKeyframes?: () => Array<Record<string, unknown>> };
+  }>;
+}
+
+function resolveDomElement(instance: unknown): DomElementLike | null {
+  if (instance === null || typeof instance !== 'object') {
+    return null;
+  }
+  const candidate = instance as { getAnimatableRef?: () => unknown; style?: unknown };
+  const target =
+    typeof candidate.getAnimatableRef === 'function' ? candidate.getAnimatableRef() : instance;
+  if (
+    target !== null &&
+    typeof target === 'object' &&
+    typeof (target as { style?: unknown }).style === 'object' &&
+    (target as { style?: unknown }).style !== null
+  ) {
+    return target as DomElementLike;
+  }
+  return null;
+}
+
+function layoutPresetName(config: unknown, fallback: string): string {
+  if (config === null || config === undefined) {
+    return fallback;
+  }
+  const obj = config as {
+    presetName?: string;
+    name?: string;
+    constructor?: { presetName?: string; name?: string };
+  };
+  return obj.presetName ?? obj.constructor?.presetName ?? obj.name ?? fallback;
+}
+
+function layoutDurationMs(config: unknown, presetName: string): number {
+  const obj = config as { durationV?: number; getDuration?: () => number } | null | undefined;
+  if (typeof obj?.durationV === 'number' && obj.durationV > 0) {
+    return obj.durationV;
+  }
+  if (presetName.startsWith('Bounce')) {
+    return 600;
+  }
+  return 300;
+}
+
+function layoutDelayMs(config: unknown): number {
+  const obj = config as { delayV?: number } | null | undefined;
+  return typeof obj?.delayV === 'number' && obj.delayV > 0 ? obj.delayV : 0;
+}
+
+function ensureWebKeyframesStyleTag(): { sheet?: { insertRule(rule: string, index?: number): number; cssRules: { length: number } } } | null {
+  const doc = (globalThis as unknown as {
+    document?: {
+      getElementById(id: string): unknown;
+      createElement(tag: string): { id: string; sheet?: { insertRule(rule: string, index?: number): number; cssRules: { length: number } } };
+      head?: { appendChild(el: unknown): void };
+    };
+  }).document;
+  if (doc === undefined) {
+    return null;
+  }
+  let tag = doc.getElementById('ReanimatedCustomWebAnimationsStyle') as
+    | { sheet?: { insertRule(rule: string, index?: number): number; cssRules: { length: number } } }
+    | null;
+  if (tag === null) {
+    const created = doc.createElement('style');
+    created.id = 'ReanimatedCustomWebAnimationsStyle';
+    doc.head?.appendChild(created);
+    tag = created;
+  }
+  return tag;
+}
+
+function runWebExitingAnimation(
+  el: DomElementLike,
+  exiting: unknown
+): { copy: DomElementLike; timer: ReturnType<typeof setTimeout> } | null {
+  const parent = el.parentNode;
+  if (parent === null) {
+    return null;
+  }
+  const presetName = layoutPresetName(exiting, 'FadeOut');
+  const durationMs = layoutDurationMs(exiting, presetName);
+  const delayMs = layoutDelayMs(exiting);
+  const runningAnims =
+    typeof el.getAnimations === 'function'
+      ? el.getAnimations().filter((a) => a.playState === 'running')
+      : [];
+
+  const copy = el.cloneNode(false);
+  while (el.firstChild !== null && el.firstChild !== undefined) {
+    copy.appendChild(el.firstChild);
+  }
+  parent.insertBefore(copy, el);
+
+  if (runningAnims.length > 0) {
+    const animatesOpacity = runningAnims.some((anim) => {
+      const kfs = anim.effect?.getKeyframes?.() ?? [];
+      return kfs.some((kf) => 'opacity' in kf);
+    });
+    const exitingObj = exiting as {
+      initialValues?: { opacity?: number | string };
+      initialValuesV?: { opacity?: number | string };
+    };
+    const configuredInitial =
+      exitingObj?.initialValues?.opacity ?? exitingObj?.initialValuesV?.opacity;
+    const startOpacity = animatesOpacity
+      ? el.style.opacity || '1'
+      : configuredInitial !== undefined
+        ? String(configuredInitial)
+        : '1';
+    const customName = `REA-EXITING-${nextWebExitingId++}`;
+    const styleTag = ensureWebKeyframesStyleTag();
+    const rule = `@keyframes ${customName} { 0% { opacity: ${startOpacity}; } 100% { opacity: 0; } }`;
+    try {
+      styleTag?.sheet?.insertRule(rule, styleTag.sheet.cssRules.length);
+    } catch {
+      // Ignore CSSOM insert failures in constrained DOMs.
+    }
+    copy.style.animationName = customName;
+  } else {
+    copy.style.animationName = presetName;
+  }
+  copy.style.animationDuration = `${durationMs / 1000}s`;
+  copy.style.animationFillMode = 'backwards';
+
+  const timer = setTimeout(() => {
+    copy.remove();
+  }, durationMs + delayMs);
+  return { copy, timer };
+}
+
 /**
  * Wraps a host component so that `style` and `animatedProps` may be animated.
  */
@@ -298,7 +492,7 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
         if (isAnimatedStyleHandle(entry)) {
           Object.assign(animStyle, entry.getCurrentStyle());
         } else {
-          const resolvedEntry = resolveStyleEntry(entry);
+          const resolvedEntry = resolveJestInlineEntry(entry);
           if (resolvedEntry !== null && typeof resolvedEntry === 'object' && !Array.isArray(resolvedEntry)) {
             inlineList.push(resolvedEntry);
           }
@@ -326,6 +520,9 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
           Object.assign(target, inlineList[0]);
         }
       }
+      jestLiveInlineMap.set(jestInlineStyleRef.current as object, () =>
+        readLiveInlineStyle(latestPropsRef.current)
+      );
 
       const animProps: AnyProps = {};
       if (currentProps.animatedProps !== undefined) {
@@ -343,6 +540,8 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
       jestAnimatedPropsRef.current.value = animProps;
     };
 
+    const latestPropsRef = React.useRef<AnyProps>(props);
+    latestPropsRef.current = props;
     syncJestSnapshot(props);
 
     const subscriptionKey = collectAnimatedValues(props)
@@ -361,9 +560,6 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
       },
       [forwardedRef]
     );
-
-    const latestPropsRef = React.useRef<AnyProps>(props);
-    latestPropsRef.current = props;
 
     React.useEffect(() => {
       const isJest =
@@ -398,6 +594,53 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [subscriptionKey]);
+
+    const exitingCopyRef = React.useRef<{
+      copy: DomElementLike;
+      timer: ReturnType<typeof setTimeout>;
+    } | null>(null);
+    const useLayoutOrEffect =
+      typeof (globalThis as unknown as { document?: unknown }).document !== 'undefined' &&
+      typeof (React as unknown as { useLayoutEffect?: unknown }).useLayoutEffect === 'function'
+        ? (React as unknown as { useLayoutEffect: typeof React.useEffect }).useLayoutEffect
+        : React.useEffect;
+
+    useLayoutOrEffect(() => {
+      if (typeof (globalThis as unknown as { document?: unknown }).document === 'undefined') {
+        return;
+      }
+      const el = resolveDomElement(hostRef.current);
+      // If React StrictMode simulated an unmount/remount on the same element,
+      // cancel the exiting clone and restore children back into `el`.
+      if (exitingCopyRef.current !== null && el !== null) {
+        clearTimeout(exitingCopyRef.current.timer);
+        const prevCopy = exitingCopyRef.current.copy;
+        while (prevCopy.firstChild !== null && prevCopy.firstChild !== undefined) {
+          el.appendChild(prevCopy.firstChild);
+        }
+        prevCopy.remove();
+        exitingCopyRef.current = null;
+      }
+      let enteringTimer: ReturnType<typeof setTimeout> | null = null;
+      if (el !== null && latestPropsRef.current.entering !== undefined) {
+        const entering = latestPropsRef.current.entering;
+        const presetName = layoutPresetName(entering, 'FadeIn');
+        const durationMs = layoutDurationMs(entering, presetName);
+        enteringTimer = setTimeout(() => {
+          el.style.animationName = presetName;
+          el.style.animationDuration = `${durationMs / 1000}s`;
+          el.style.animationFillMode = 'backwards';
+        }, 16);
+      }
+      return () => {
+        if (enteringTimer !== null) {
+          clearTimeout(enteringTimer);
+        }
+        if (el !== null && latestPropsRef.current.exiting !== undefined) {
+          exitingCopyRef.current = runWebExitingAnimation(el, latestPropsRef.current.exiting);
+        }
+      };
+    }, []);
 
     React.useEffect(() => {
       if (options?.setNativeProps === undefined) {

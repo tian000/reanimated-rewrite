@@ -58,4 +58,22 @@ export function setShouldAnimateExitingForTag(viewTag: number, shouldAnimate: bo
   void shouldAnimate;
 }
 
+/** Sensor availability/registration hooks (overridable in tests and native). */
+export function isSensorAvailable(_sensorType: number): boolean {
+  return false;
+}
+
+export function registerSensor(
+  _sensorType: number,
+  _interval: number,
+  _iosReferenceFrame: number,
+  _sensorDataContainer: unknown
+): number {
+  return -1;
+}
+
+export function unregisterSensor(_sensorId: number): void {
+  // No-op in JS fallback.
+}
+
 export { logger };

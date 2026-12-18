@@ -130,7 +130,12 @@ function lerp(from: number, to: number, progress: number): number {
 }
 
 function roundChannels(rgba: ParsedColorArray): ParsedColorArray {
-  return [Math.round(rgba[0]), Math.round(rgba[1]), Math.round(rgba[2]), rgba[3]];
+  return [
+    Math.round(rgba[0] + 1e-12),
+    Math.round(rgba[1] + 1e-12),
+    Math.round(rgba[2] + 1e-12),
+    rgba[3],
+  ];
 }
 
 function interpolateInRgb(segment: Segment, gamma: number): ParsedColorArray {

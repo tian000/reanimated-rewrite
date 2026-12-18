@@ -27,6 +27,7 @@ import {
 } from './frameCallback';
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
 import { findNodeHandle } from './platformFunctions/findNodeHandle';
+import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
 import { addFrameTask } from './internal/frameLoop';
 import { monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
@@ -271,7 +272,8 @@ export const useAnimatedProps = <Props extends object>(
       }
       return props;
     };
-    const styleUpdater = createStyleUpdater(state, runUpdater);
+    const styleUpdater =
+      state.handle.styleUpdaterContainer.current ?? createStyleUpdater(state, runUpdater);
     state.handle.styleUpdaterContainer.current = styleUpdater;
     const unsubscribe = state.handle.subscribe(() => publishInto(state.handle.initial.value));
     const mapperId = startMapper(() => {
@@ -280,6 +282,7 @@ export const useAnimatedProps = <Props extends object>(
     });
     return () => {
       unsubscribe();
+      state.handle.styleUpdaterContainer.current = undefined;
       stopMapper(mapperId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -633,6 +636,26 @@ function deviceEventEmitter(): DeviceEventEmitter | null {
   return reactNative?.DeviceEventEmitter ?? null;
 }
 
+const BROWSER_SENSOR_NAMES: Record<number, string> = {
+  1: 'Accelerometer',
+  2: 'Gyroscope',
+  3: 'GravitySensor',
+  4: 'AbsoluteOrientationSensor',
+  5: 'LinearAccelerationSensor',
+};
+
+interface BrowserSensorInstance {
+  x?: number;
+  y?: number;
+  z?: number;
+  quaternion?: [number, number, number, number];
+  addEventListener(type: string, listener: () => void): void;
+  start(): void;
+  stop(): void;
+}
+
+type BrowserSensorCtor = new (config?: { frequency?: number; referenceFrame?: string }) => BrowserSensorInstance;
+
 /** Device sensor value as a shared value. */
 export function useAnimatedSensor<T extends SensorType>(
   sensorType: T,
@@ -650,26 +673,102 @@ export function useAnimatedSensor<T extends SensorType>(
   }
   const sensor = sensorRef.current;
   const cleanupRef = React.useRef<(() => void) | null>(null);
-  const emitter = deviceEventEmitter();
-  const isAvailable = emitter !== null;
+  const [isAvailable, setIsAvailable] = React.useState(false);
+
+  const intervalVal = config.interval;
 
   React.useEffect(() => {
-    const activeEmitter = deviceEventEmitter();
-    if (activeEmitter === null) {
-      return;
-    }
-    const subscription = activeEmitter.addListener(
-      `rnnc-sensor-${sensorType}`,
-      (payload) => {
-        sensor.value = payload as SensorValueMap[T];
+    // 1. Browser Generic Sensor API (web / jsdom)
+    const win = (globalThis as unknown as { window?: Record<string, unknown> }).window;
+    const sensorName = BROWSER_SENSOR_NAMES[sensorType as number];
+    const BrowserCtor =
+      win !== undefined && sensorName !== undefined
+        ? (win[sensorName] as BrowserSensorCtor | undefined)
+        : undefined;
+
+    if (typeof BrowserCtor === 'function') {
+      const sensorConfig: { frequency?: number } = {};
+      if (typeof intervalVal === 'number' && intervalVal > 0) {
+        sensorConfig.frequency = Math.round(1000 / intervalVal);
       }
-    );
-    cleanupRef.current = () => subscription.remove();
-    return () => {
-      cleanupRef.current?.();
-      cleanupRef.current = null;
-    };
-  }, [sensor, sensorType]);
+      const instance = new BrowserCtor(sensorConfig);
+      instance.addEventListener('reading', () => {
+        if ((sensorType as number) === 4 && Array.isArray(instance.quaternion)) {
+          const [qx, qy, qz, qw] = instance.quaternion;
+          sensor.value = {
+            qw,
+            qx,
+            qy,
+            qz,
+            yaw: 0,
+            pitch: 0,
+            roll: 0,
+            interfaceOrientation: InterfaceOrientation.ROTATION_0,
+          } as SensorValueMap[T];
+        } else {
+          sensor.value = {
+            x: instance.x ?? 0,
+            y: instance.y ?? 0,
+            z: instance.z ?? 0,
+            interfaceOrientation: InterfaceOrientation.ROTATION_0,
+          } as SensorValueMap[T];
+        }
+      });
+      instance.start();
+      setIsAvailable(true);
+      cleanupRef.current = () => {
+        instance.stop();
+      };
+      return () => {
+        cleanupRef.current?.();
+        cleanupRef.current = null;
+      };
+    }
+
+    // 2. Core native/mock sensor bridge (SSR hydration + native)
+    if (isSensorAvailable(sensorType as number)) {
+      const intervalMs = typeof intervalVal === 'number' ? intervalVal : -1;
+      const sensorId = registerSensor(
+        sensorType as number,
+        intervalMs,
+        config.iosReferenceFrame as number,
+        sensor
+      );
+      setIsAvailable(true);
+      cleanupRef.current = () => {
+        if (sensorId >= 0) {
+          unregisterSensor(sensorId);
+        }
+      };
+      return () => {
+        cleanupRef.current?.();
+        cleanupRef.current = null;
+      };
+    }
+
+    // 3. React Native DeviceEventEmitter fallback
+    const activeEmitter = deviceEventEmitter();
+    if (activeEmitter !== null) {
+      const subscription = activeEmitter.addListener(
+        `rnnc-sensor-${sensorType}`,
+        (payload) => {
+          sensor.value = payload as SensorValueMap[T];
+        }
+      );
+      setIsAvailable(true);
+      cleanupRef.current = () => subscription.remove();
+      return () => {
+        cleanupRef.current?.();
+        cleanupRef.current = null;
+      };
+    }
+
+    if (win !== undefined) {
+      console.warn('[Reanimated] Sensor is not available.');
+    }
+    setIsAvailable(false);
+    return undefined;
+  }, [sensor, sensorType, intervalVal, config.iosReferenceFrame]);
 
   return {
     sensor,

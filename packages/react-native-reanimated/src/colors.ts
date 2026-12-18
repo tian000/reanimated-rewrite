@@ -606,10 +606,10 @@ export function DynamicColorIOS({
 }: DynamicColorIOSConfig): DynamicColorPayload {
   return {
     dynamic: {
-      light: processColor(light),
-      dark: processColor(dark),
-      highContrastLight: processColor(highContrastLight),
-      highContrastDark: processColor(highContrastDark),
+      light,
+      dark,
+      highContrastLight,
+      highContrastDark,
     },
   };
 }

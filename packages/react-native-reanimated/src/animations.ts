@@ -194,11 +194,15 @@ export function decorateAnimation<T extends AnimationObject | StyleLayoutAnimati
   const state: { decoration: Decoration | null } = { decoration: null };
 
   animation.onStart = (nextAnimation: any, current: any, timestamp: Timestamp, previous: any): void => {
-    state.decoration = resolveDecoration(current, nextAnimation.toValue);
+    const effectiveCurrent = current !== undefined ? current : nextAnimation.toValue;
+    state.decoration = resolveDecoration(effectiveCurrent, nextAnimation.toValue);
     const innerStart =
-      state.decoration === null ? current : state.decoration.start;
+      state.decoration === null ? effectiveCurrent : state.decoration.start;
     baseOnStart(nextAnimation, innerStart, timestamp, previous);
-    nextAnimation.startValue = state.decoration === null ? current : nextAnimation.startValue;
+    nextAnimation.startValue = state.decoration === null ? effectiveCurrent : nextAnimation.startValue;
+    if (state.decoration !== null && state.decoration.kind !== 'number') {
+      nextAnimation.current = effectiveCurrent;
+    }
   };
 
   animation.onFrame = (nextAnimation: any, timestamp: Timestamp): boolean => {
@@ -324,7 +328,9 @@ const withTimingImpl = <T extends AnimatableValue>(
           return;
         }
         nextAnimation.startTime = timestamp;
-        nextAnimation.startValue = current;
+        const resolvedStart = current !== undefined ? current : nextAnimation.toValue;
+        nextAnimation.startValue = resolvedStart;
+        nextAnimation.current = resolvedStart;
       },
       onFrame(nextAnimation, timestamp) {
         const startValue = nextAnimation.startValue as number;

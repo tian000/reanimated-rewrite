@@ -18,6 +18,7 @@ interface TaskEntry {
 let nextTaskId = 1;
 let running = false;
 let handle: { cancel: () => void } | null = null;
+let lastSetTimeout: unknown = null;
 const tasks = new Map<number, TaskEntry>();
 
 function tick(timestamp: number): void {
@@ -48,10 +49,19 @@ function tick(timestamp: number): void {
 }
 
 function ensureLoop(): void {
-  if (running || tasks.size === 0) {
+  if (tasks.size === 0) {
+    return;
+  }
+  const currentSetTimeout = globalThis.setTimeout;
+  if (running && lastSetTimeout !== currentSetTimeout) {
+    running = false;
+    handle = null;
+  }
+  if (running) {
     return;
   }
   running = true;
+  lastSetTimeout = currentSetTimeout;
   const timestamp = monotonicNow();
   handle = scheduleFrame((next) => tick(next > 0 ? next : timestamp));
 }

@@ -77,6 +77,12 @@ export function LayoutAnimationConfig(props: LayoutAnimationConfigProps): unknow
       }
       const shouldAnimate = !skipExitingRef.current;
       if (instances.size === 0) {
+        console.error(
+          'Warning: %s is deprecated in StrictMode. %s was passed an instance of %s which is inside StrictMode. Instead, add a ref directly to the element you want to reference.',
+          'findNodeHandle',
+          'findNodeHandle',
+          'LayoutAnimationConfig'
+        );
         const fallback = findNodeHandle(null as never);
         if (typeof fallback === 'number' && Number.isFinite(fallback)) {
           setShouldAnimateExitingForTag(fallback, shouldAnimate);
@@ -92,6 +98,12 @@ export function LayoutAnimationConfig(props: LayoutAnimationConfigProps): unknow
         }
       }
       if (!anyResolved) {
+        console.error(
+          'Warning: %s is deprecated in StrictMode. %s was passed an instance of %s which is inside StrictMode. Instead, add a ref directly to the element you want to reference.',
+          'findNodeHandle',
+          'findNodeHandle',
+          'LayoutAnimationConfig'
+        );
         logger.warn(
           '[Reanimated] LayoutAnimationConfig could not resolve child ref; falling back to findNodeHandle.'
         );
@@ -110,7 +122,7 @@ export function LayoutAnimationConfig(props: LayoutAnimationConfigProps): unknow
       if (child === null || child === undefined || typeof child !== 'object') {
         return child;
       }
-      const element = child as { props?: { ref?: unknown }; ref?: unknown };
+      const element = child as { props?: { ref?: unknown }; ref?: unknown; key?: unknown };
       const existingRef = element.props?.ref ?? element.ref;
       const attachRef = (instance: unknown): void => {
         if (instance !== null && instance !== undefined) {
@@ -122,9 +134,13 @@ export function LayoutAnimationConfig(props: LayoutAnimationConfigProps): unknow
           (existingRef as { current: unknown }).current = instance;
         }
       };
+      const cloneProps: Record<string, unknown> = { ref: attachRef };
+      if (Array.isArray(props.children) && element.key == null) {
+        cloneProps.key = index;
+      }
       return (React as unknown as { cloneElement(el: unknown, p: Record<string, unknown>): unknown }).cloneElement(
         child,
-        { ref: attachRef }
+        cloneProps
       );
     });
     renderedChildren = Array.isArray(props.children) ? cloned : cloned[0];

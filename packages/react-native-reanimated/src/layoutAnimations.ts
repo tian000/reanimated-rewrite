@@ -357,7 +357,9 @@ export class ComplexAnimationBuilder<TValues = StyleProps> extends AnimationConf
     this: typeof ComplexAnimationBuilder,
     values: Partial<TValues>
   ): ComplexAnimationBuilder<TValues> {
-    return this.createInstance() as ComplexAnimationBuilder<TValues>;
+    return (
+      this.createInstance() as ComplexAnimationBuilder<TValues>
+    ).withInitialValues(values);
   }
 
   withInitialValues(values: Partial<TValues>): this {

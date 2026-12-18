@@ -93,6 +93,10 @@ module.exports = {
       displayName: 'web',
       testEnvironment: require.resolve('jest-environment-jsdom', { paths: [APP_NODE_MODULES] }),
       testMatch: ['**/*.web.test.*'],
+      moduleNameMapper: {
+        ...shared.moduleNameMapper,
+        '^react-native$': path.join(__dirname, 'rn-web-shim.cjs'),
+      },
     },
   ],
 };

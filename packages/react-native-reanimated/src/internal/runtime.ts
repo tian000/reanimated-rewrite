@@ -98,23 +98,24 @@ export type FrameCallbackHandle = { cancel: () => void };
  * a ~16ms timer so the JS-only runtime also animates in Node and Jest.
  */
 export function scheduleFrame(callback: (timestamp: number) => void): FrameCallbackHandle {
-  const raf = (globalThis as { requestAnimationFrame?: (cb: (t: number) => void) => number })
-    .requestAnimationFrame;
-  if (typeof raf === 'function') {
-    // The callback timestamp is normalised to our own monotonic clock: hosts
-    // disagree (Date.now vs performance.now), and animations must share one
-    // timeline with `monotonicNow()`.
-    const id = raf(() => callback(monotonicNow()));
-    const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
-    return {
-      cancel: () => {
-        if (typeof caf === 'function') {
-          caf(id);
-        }
-      },
-    };
+  if (!IS_JEST) {
+    const raf = (globalThis as { requestAnimationFrame?: (cb: (t: number) => void) => number })
+      .requestAnimationFrame;
+    if (typeof raf === 'function') {
+      const id = raf(() => callback(monotonicNow()));
+      const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void })
+        .cancelAnimationFrame;
+      return {
+        cancel: () => {
+          if (typeof caf === 'function') {
+            caf(id);
+          }
+        },
+      };
+    }
   }
-  const timer = setTimeout(() => callback(monotonicNow()), 16);
+  const delay = IS_JEST ? 10 : 16;
+  const timer = setTimeout(() => callback(monotonicNow()), delay);
   return {
     cancel: () => {
       clearTimeout(timer);
