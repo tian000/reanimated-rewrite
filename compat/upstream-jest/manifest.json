@@ -1,0 +1,49 @@
+{
+  "$comment": "Public-API upstream Jest tests from third_party/reanimated (pinned tag 4.8.0). Tests importing internal ../src/<subpath> files directly are excluded with reason touches-internals.",
+  "pin": "4.8.0",
+  "reanimated": {
+    "root": "third_party/reanimated/packages/react-native-reanimated/__tests__",
+    "public": [
+      "AnimatedText.test.tsx",
+      "Animation.test.tsx",
+      "InterpolateColor.test.tsx",
+      "LayoutAnimationConfig.strictMode.test.tsx",
+      "LayoutAnimationConfig.test.tsx",
+      "LayoutAnimations.web.test.tsx",
+      "SharedTransitionBoundary.web.test.tsx",
+      "SharedValue.test.tsx",
+      "contrastColor.test.tsx",
+      "dynamicColorIOS.test.tsx",
+      "hooks.useAnimatedRef.test.tsx",
+      "hooks.useAnimatedScrollHandler.test.tsx",
+      "hooks.useAnimatedStyle.test.tsx",
+      "hooks.useFrameCallback.test.tsx",
+      "hooks.useSharedValue.test.tsx",
+      "hooks.useTimestamp.test.tsx",
+      "inlineStyles.test.tsx",
+      "jestUtils.test.tsx",
+      "mapperErrors.test.tsx",
+      "metroConfig.test.js",
+      "mock.sharedTransition.test.ts",
+      "mock.sharedValue.test.tsx",
+      "mock.sharedValueFactories.test.tsx",
+      "mock.useSharedValue.test.tsx",
+      "pseudoAnimatedProps.test.tsx",
+      "pseudoSelectorResponder.test.tsx",
+      "sensorHydration.web.test.tsx",
+      "sensors.web.test.tsx",
+      "sharedTransitionStyleConsistency.test.ts",
+      "svg.test.tsx",
+      "timing.test.ts"
+    ]
+  },
+  "worklets": {
+    "root": "third_party/reanimated/packages/react-native-worklets/__tests__",
+    "public": [
+      "bundleMode.test.ts",
+      "serializable.native.test.ts",
+      "serializableMappingCache.native.test.ts",
+      "threads.test.ts"
+    ]
+  }
+}

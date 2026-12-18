@@ -13,6 +13,8 @@
     "check:clean-room": "node scripts/check-clean-room.mjs",
     "check:packages": "node scripts/check-packages.mjs",
     "check:specs": "specs/check.sh",
+    "test:upstream-jest": "node compat/upstream-jest/run.mjs --impl rewrite",
+    "test:ecosystem": "node compat/ecosystem-suites/run.mjs --list",
     "test:workspaces": "npm test --workspaces --if-present",
     "test": "npm run check:clean-room && npm run check:packages && npm run test:workspaces",
     "submodules": "git submodule update --init --depth 1"
