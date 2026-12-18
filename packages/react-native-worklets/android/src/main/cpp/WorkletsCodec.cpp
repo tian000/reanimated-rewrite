@@ -224,6 +224,18 @@ bool WorkletsCodec::writeReference(RuntimeContext& context,
     return false;
   }
   RW_ASSERT(reference->generation() != 0);
+  if (reference->serializableKind() == SerializableKind::Value) {
+    const std::shared_ptr<NativeSerializable> child =
+        host_.lookupSerializable(reference->slot(), reference->generation());
+    if (child != nullptr && child->payload() != nullptr &&
+        child->payload()->stats().refCount == 0) {
+      bool decoded = false;
+      const jsi::Value inner = decode(context, *child->payload(), decoded);
+      if (decoded) {
+        return writeValue(context, inner, writer, 0);
+      }
+    }
+  }
   return writer.writeHandleRef(reference->slot(), reference->generation(),
                                static_cast<uint8_t>(reference->serializableKind()));
 }
@@ -411,6 +423,26 @@ bool WorkletsCodec::writeObject(RuntimeContext& context,
   }
   if (object.isTypedArray(runtime)) {
     return writeTypedArray(context, object, writer);
+  }
+  if (isInstanceOf(runtime, object, "DataView")) {
+    const jsi::Value bufVal = object.getProperty(runtime, "buffer");
+    const jsi::Value offVal = object.getProperty(runtime, "byteOffset");
+    const jsi::Value lenVal = object.getProperty(runtime, "byteLength");
+    if (!bufVal.isObject() || !bufVal.getObject(runtime).isArrayBuffer(runtime) ||
+        !offVal.isNumber() || !lenVal.isNumber()) {
+      return false;
+    }
+    const jsi::ArrayBuffer buffer = bufVal.getObject(runtime).getArrayBuffer(runtime);
+    const size_t offset = static_cast<size_t>(offVal.getNumber());
+    const size_t byteLength = static_cast<size_t>(lenVal.getNumber());
+    const uint8_t* base = buffer.data(runtime);
+    if (byteLength != 0 && (base == nullptr || offset + byteLength > buffer.size(runtime))) {
+      return false;
+    }
+    const char* start = reinterpret_cast<const char*>(base == nullptr ? base : base + offset);
+    return writer.writeTypedArray(reanimated_core::FrameTypedArrayKind::DataView,
+                                  identityOf(runtime, object),
+                                  std::string_view(start, byteLength));
   }
   if (object.isArrayBuffer(runtime)) {
     const jsi::ArrayBuffer buffer = object.getArrayBuffer(runtime);

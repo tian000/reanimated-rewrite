@@ -143,6 +143,8 @@ uint32_t frameTypedArrayElementBytes(FrameTypedArrayKind kind) noexcept {
       return 4;
     case FrameTypedArrayKind::Float64:
       return 8;
+    case FrameTypedArrayKind::DataView:
+      return 1;
   }
   RW_UNREACHABLE();
 }

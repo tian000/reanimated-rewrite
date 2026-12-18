@@ -413,7 +413,7 @@ jsi::Value dispatchMemory(const EnginePtr& engine, RuntimeContext& context, cons
     const std::shared_ptr<NativeSerializable> payload =
         engine->resolveReference(context, argAt(runtime, args, count, 0));
     if (payload == nullptr || !payload->hasHandle()) {
-      return jsi::Value::undefined();
+      throw jsi::JSError(runtime, "[Worklets] makeWeakSerializableRef expects a serializable.");
     }
     auto marker =
         std::make_shared<WeakMarkerHostObject>(payload->handleSlot(), payload->handleGeneration());

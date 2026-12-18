@@ -209,6 +209,8 @@ class FrameByteBuffer final : public facebook::jsi::MutableBuffer {
       return "Float32Array";
     case FrameTypedArrayKind::Float64:
       return "Float64Array";
+    case FrameTypedArrayKind::DataView:
+      return "DataView";
   }
   RW_UNREACHABLE();
 }
@@ -233,6 +235,8 @@ class FrameByteBuffer final : public facebook::jsi::MutableBuffer {
     out = FrameTypedArrayKind::Float32;
   } else if (name == "Float64Array") {
     out = FrameTypedArrayKind::Float64;
+  } else if (name == "DataView") {
+    out = FrameTypedArrayKind::DataView;
   } else {
     return false;
   }

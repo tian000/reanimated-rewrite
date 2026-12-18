@@ -9,8 +9,85 @@
  */
 import type { AnimationObject, Mutable } from './commonTypes';
 import { addFrameTask } from './internal/frameLoop';
-import { monotonicNow } from './internal/runtime';
+import { monotonicNow, tryRequire } from './internal/runtime';
 import { emitWrite, recordRead } from './internal/subscribers';
+
+interface SynchronizableLike<T = unknown> {
+  getBlocking(): T;
+  setBlocking(value: T): void;
+}
+
+interface WorkletsSyncApi {
+  createSynchronizable?: <T>(initial: T) => SynchronizableLike<T>;
+  registerCustomSerializable?: (data: {
+    name?: string;
+    determine: (value: object) => boolean;
+    pack: (value: object) => unknown;
+    unpack: (value: unknown) => object;
+  }) => void;
+}
+
+let customSharedValueRegistered = false;
+
+function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
+  const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
+  if (g.__workletsModuleProxy === undefined) {
+    return null;
+  }
+  const worklets = tryRequire<WorkletsSyncApi>('react-native-worklets');
+  if (worklets === null || typeof worklets.createSynchronizable !== 'function') {
+    return null;
+  }
+  if (!customSharedValueRegistered && typeof worklets.registerCustomSerializable === 'function') {
+    customSharedValueRegistered = true;
+    worklets.registerCustomSerializable({
+      name: 'reanimated.sharedValue',
+      determine: (value: object): boolean => {
+        'worklet';
+        return (
+          value !== null &&
+          typeof value === 'object' &&
+          '_isReanimatedSharedValue' in value &&
+          '__sync' in value
+        );
+      },
+      pack: (value: object): unknown => {
+        'worklet';
+        return (value as { __sync: unknown }).__sync;
+      },
+      unpack: (packed: unknown): object => {
+        'worklet';
+        const sync = packed as SynchronizableLike;
+        return {
+          _isReanimatedSharedValue: true,
+          __sync: sync,
+          get value(): unknown {
+            return sync.getBlocking();
+          },
+          set value(next: unknown) {
+            sync.setBlocking(next);
+          },
+          get(): unknown {
+            return sync.getBlocking();
+          },
+          set(next: unknown): void {
+            const v =
+              typeof next === 'function'
+                ? (next as (prev: unknown) => unknown)(sync.getBlocking())
+                : next;
+            sync.setBlocking(v);
+          },
+          modify(fn?: (prev: unknown) => unknown): void {
+            if (typeof fn === 'function') {
+              sync.setBlocking(fn(sync.getBlocking()));
+            }
+          },
+        };
+      },
+    });
+  }
+  return worklets;
+}
 
 /** Upper bound on listeners per shared value (TigerStyle explicit bound). */
 const MAX_LISTENERS = 1024;
@@ -119,27 +196,51 @@ function valueSetter<Value>(mutable: Mutable<Value>, next: Value): void {
  * the primitive it builds on.
  */
 export function makeMutable<Value>(initial: Value): Mutable<Value> {
+  const worklets = ensureNativeSharedValueSerializable();
+  const sync: SynchronizableLike<Value> | null =
+    worklets?.createSynchronizable !== undefined ? worklets.createSynchronizable(initial) : null;
+
+  const readCurrent = (): Value => {
+    if (sync !== null) {
+      const live = sync.getBlocking();
+      mutable._value = live;
+      return live;
+    }
+    return mutable._value;
+  };
+
+  const writeCurrent = (next: Value): void => {
+    valueSetter(mutable, next);
+    if (sync !== null && !isAnimationObject(next)) {
+      sync.setBlocking(mutable._value);
+    }
+  };
+
   const mutable: Mutable<Value> = {
     _isReanimatedSharedValue: true,
     _value: initial,
     _animation: null,
     get value(): Value {
       recordRead(mutable);
-      return mutable._value;
+      return readCurrent();
     },
     set value(next: Value) {
-      valueSetter(mutable, next);
+      writeCurrent(next);
     },
     get(): Value {
       recordRead(mutable);
-      return mutable._value;
+      return readCurrent();
     },
     set(next: Value | ((value: Value) => Value)): void {
-      valueSetter(mutable, applyModifier(mutable._value, next));
+      writeCurrent(applyModifier(readCurrent(), next));
     },
     modify(modifier?: (value: Value) => Value, forceUpdate = false): void {
       if (modifier !== undefined) {
-        mutable._value = modifier(mutable._value);
+        const updated = modifier(readCurrent());
+        mutable._value = updated;
+        if (sync !== null) {
+          sync.setBlocking(updated);
+        }
       }
       if (forceUpdate || modifier !== undefined) {
         notifyListeners(mutable);
@@ -162,6 +263,13 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
       // Only meaningful on the UI runtime, where the flag schedules a commit.
     },
   };
+  if (sync !== null) {
+    Object.defineProperty(mutable, '__sync', {
+      value: sync,
+      enumerable: false,
+      configurable: true,
+    });
+  }
   mutables.add(mutable);
   return mutable;
 }

@@ -5,7 +5,30 @@
  * first frame the callback observed, which is the documented contract.
  */
 import { addFrameTask, removeFrameTask } from './internal/frameLoop';
-import { monotonicNow } from './internal/runtime';
+import { monotonicNow, tryRequire } from './internal/runtime';
+
+interface WorkletsScheduleApi {
+  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+}
+
+function isNativeUiAvailable(): boolean {
+  return (globalThis as unknown as { __workletsModuleProxy?: unknown }).__workletsModuleProxy !== undefined;
+}
+
+function scheduleOnNativeUi<Args extends unknown[]>(
+  fn: (...args: Args) => void,
+  ...args: Args
+): boolean {
+  if (!isNativeUiAvailable()) {
+    return false;
+  }
+  const worklets = tryRequire<WorkletsScheduleApi>('react-native-worklets');
+  if (worklets === null || typeof worklets.scheduleOnUI !== 'function') {
+    return false;
+  }
+  worklets.scheduleOnUI(fn, ...args);
+  return true;
+}
 
 export type FrameInfo = {
   timestamp: number;
@@ -64,6 +87,70 @@ export function registerFrameCallback(callback: (frameInfo: FrameInfo) => void):
     taskId: -1,
   };
   registry.set(id, entry);
+  if (isNativeUiAvailable()) {
+    scheduleOnNativeUi(
+      (cbId: number, cb: (info: FrameInfo) => void) => {
+        'worklet';
+        const g = globalThis as unknown as {
+          __reanimatedUiFrameCallbacks?: Record<
+            number,
+            { active: boolean; cb: (info: FrameInfo) => void; startTime: number | null; lastTime: number | null }
+          >;
+          __reanimatedUiFrameLoopRunning?: boolean;
+          requestAnimationFrame?: (fn: (ts: number) => void) => number;
+        };
+        if (g.__reanimatedUiFrameCallbacks === undefined) {
+          g.__reanimatedUiFrameCallbacks = {};
+        }
+        g.__reanimatedUiFrameCallbacks[cbId] = {
+          active: true,
+          cb,
+          startTime: null,
+          lastTime: null,
+        };
+        if (!g.__reanimatedUiFrameLoopRunning && typeof g.requestAnimationFrame === 'function') {
+          g.__reanimatedUiFrameLoopRunning = true;
+          const step = (ts: number): void => {
+            'worklet';
+            const map = g.__reanimatedUiFrameCallbacks;
+            if (map === undefined) {
+              g.__reanimatedUiFrameLoopRunning = false;
+              return;
+            }
+            const keys = Object.keys(map);
+            let anyActive = false;
+            for (let i = 0; i < keys.length; i += 1) {
+              const item = map[Number(keys[i])];
+              if (item === undefined || !item.active) {
+                continue;
+              }
+              anyActive = true;
+              if (item.startTime === null) {
+                item.startTime = ts;
+              }
+              const info: FrameInfo = {
+                timestamp: ts,
+                timeSincePreviousFrame:
+                  item.lastTime === null ? null : Math.max(0, ts - item.lastTime),
+                timeSinceFirstFrame: Math.max(0, ts - item.startTime),
+              };
+              item.lastTime = ts;
+              item.cb(info);
+            }
+            if (anyActive && typeof g.requestAnimationFrame === 'function') {
+              g.requestAnimationFrame(step);
+            } else {
+              g.__reanimatedUiFrameLoopRunning = false;
+            }
+          };
+          g.requestAnimationFrame(step);
+        }
+      },
+      id,
+      callback
+    );
+    return id;
+  }
   entry.taskId = addFrameTask((timestamp) => runCallback(id, timestamp));
   return id;
 }
@@ -80,6 +167,23 @@ export function updateFrameCallback(id: number, callback: (frameInfo: FrameInfo)
 export function setFrameCallbackActive(id: number, active: boolean): void {
   const entry = registry.get(id);
   if (entry === undefined) {
+    return;
+  }
+  if (isNativeUiAvailable()) {
+    scheduleOnNativeUi(
+      (cbId: number, nextActive: boolean) => {
+        'worklet';
+        const g = globalThis as unknown as {
+          __reanimatedUiFrameCallbacks?: Record<number, { active: boolean }>;
+        };
+        const item = g.__reanimatedUiFrameCallbacks?.[cbId];
+        if (item !== undefined) {
+          item.active = nextActive;
+        }
+      },
+      id,
+      active
+    );
     return;
   }
   if (active) {
@@ -99,6 +203,17 @@ export function unregisterFrameCallback(id: number): void {
   const entry = registry.get(id);
   if (entry === undefined) {
     return;
+  }
+  if (isNativeUiAvailable()) {
+    scheduleOnNativeUi((cbId: number) => {
+      'worklet';
+      const g = globalThis as unknown as {
+        __reanimatedUiFrameCallbacks?: Record<number, unknown>;
+      };
+      if (g.__reanimatedUiFrameCallbacks !== undefined) {
+        delete g.__reanimatedUiFrameCallbacks[cbId];
+      }
+    }, id);
   }
   if (entry.taskId >= 0) {
     removeFrameTask(entry.taskId);

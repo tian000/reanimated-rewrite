@@ -37,7 +37,7 @@ inline constexpr uint32_t kWorkerRuntimeKind = 3;
 inline constexpr uint32_t kFirstWorkerRuntimeId = 100;
 
 // Native serializable references (one generational slot each).
-inline constexpr uint32_t kMaxSerializableRefs = 65536;
+inline constexpr uint32_t kMaxSerializableRefs = 524288;
 
 // Remote (cross-runtime) function registrations.
 inline constexpr uint32_t kMaxRemoteFunctions = 8192;

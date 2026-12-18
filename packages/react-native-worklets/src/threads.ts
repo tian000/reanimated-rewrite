@@ -93,19 +93,43 @@ export function executeOnUIRuntimeSync<Args extends unknown[], ReturnValue>(
   return (...args: Args) => runOnUISync(worklet, ...args);
 }
 
+let nextUiAsyncId = 1;
+const pendingUiAsync = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (error: unknown) => void }
+>();
+
+function settleUiAsync(id: number, ok: boolean, value: unknown): void {
+  const entry = pendingUiAsync.get(id);
+  if (entry === undefined) {
+    return;
+  }
+  pendingUiAsync.delete(id);
+  if (ok) {
+    entry.resolve(value);
+  } else {
+    entry.reject(value);
+  }
+}
+
 /** Runs a worklet on the UI Runtime and settles a promise with its result. */
 export function runOnUIAsync<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
   ...args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
+    const id = nextUiAsyncId++;
+    pendingUiAsync.set(id, {
+      resolve: resolve as (v: unknown) => void,
+      reject,
+    });
     const onUI = (): void => {
       'worklet';
       try {
         const res = worklet(...args);
-        scheduleOnRN(resolve, res);
+        scheduleOnRN(settleUiAsync, id, true, res);
       } catch (error) {
-        scheduleOnRN(reject, error);
+        scheduleOnRN(settleUiAsync, id, false, error);
       }
     };
     scheduleOnUI(onUI);

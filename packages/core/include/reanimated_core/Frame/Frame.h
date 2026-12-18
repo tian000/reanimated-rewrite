@@ -82,9 +82,10 @@ enum class FrameTypedArrayKind : uint8_t {
   Uint32 = 6,
   Float32 = 7,
   Float64 = 8,
+  DataView = 9,
 };
 
-inline constexpr uint8_t kFrameTypedArrayKindCount = 9;
+inline constexpr uint8_t kFrameTypedArrayKindCount = 10;
 
 [[nodiscard]] uint32_t frameTypedArrayElementBytes(FrameTypedArrayKind kind) noexcept;
 

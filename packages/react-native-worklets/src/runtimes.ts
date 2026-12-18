@@ -11,7 +11,27 @@ import type { WorkletRuntimeConfig } from '@bench/worklets-api/types/types.d.ts'
 import { captureScheduleStack } from './debug/scheduleStack';
 import { createSerializable } from './memory/serializable';
 import { RuntimeKind } from './runtimeKind';
+import { scheduleOnRN } from './threads';
 import { WorkletsModule } from './WorkletsModule';
+
+let nextAsyncCallId = 1;
+const pendingAsyncCalls = new Map<
+  number,
+  { resolve: (value: unknown) => void; reject: (error: unknown) => void }
+>();
+
+function settleAsyncCall(id: number, ok: boolean, value: unknown): void {
+  const entry = pendingAsyncCalls.get(id);
+  if (entry === undefined) {
+    return;
+  }
+  pendingAsyncCalls.delete(id);
+  if (ok) {
+    entry.resolve(value);
+  } else {
+    entry.reject(value);
+  }
+}
 
 /** The id of the UI Worklet Runtime. */
 export const UIRuntimeId: typeof RuntimeKind.UI = RuntimeKind.UI;
@@ -162,12 +182,18 @@ export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
   ...args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
+    const id = nextAsyncCallId++;
+    pendingAsyncCalls.set(id, {
+      resolve: resolve as (v: unknown) => void,
+      reject,
+    });
     const onRuntime = (): void => {
       'worklet';
       try {
-        resolve(worklet(...args));
+        const res = worklet(...args);
+        scheduleOnRN(settleAsyncCall, id, true, res);
       } catch (error) {
-        reject(error);
+        scheduleOnRN(settleAsyncCall, id, false, error);
       }
     };
     scheduleOnRuntime(workletRuntime, onRuntime);
@@ -181,12 +207,18 @@ export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
   ...args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
+    const id = nextAsyncCallId++;
+    pendingAsyncCalls.set(id, {
+      resolve: resolve as (v: unknown) => void,
+      reject,
+    });
     const onRuntime = (): void => {
       'worklet';
       try {
-        resolve(worklet(...args));
+        const res = worklet(...args);
+        scheduleOnRN(settleAsyncCall, id, true, res);
       } catch (error) {
-        reject(error);
+        scheduleOnRN(settleAsyncCall, id, false, error);
       }
     };
     scheduleOnRuntimeWithId(runtimeId, onRuntime);

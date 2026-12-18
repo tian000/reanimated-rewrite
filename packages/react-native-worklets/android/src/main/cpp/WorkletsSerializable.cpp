@@ -116,6 +116,16 @@ size_t NativeSerializable::retainedBytes() const noexcept {
   return bytes;
 }
 
+// --- SerializableRefHostObject ----------------------------------------------
+
+SerializableRefHostObject::~SerializableRefHostObject() {
+  if (table_ != nullptr) {
+    if (auto alive = owner_.lock()) {
+      table_->releaseRef(slot_, generation_);
+    }
+  }
+}
+
 // --- SerializableTable ------------------------------------------------------
 
 SerializableTable::SerializableTable(uint32_t bound) : bound_(bound) {
@@ -144,6 +154,7 @@ bool SerializableTable::add(std::shared_ptr<NativeSerializable> payload,
   RW_ASSERT(!entry.live);
   entry.payload = std::move(payload);
   entry.live = true;
+  entry.jsRefs = 0;
   // Generation 0 is reserved: a handle with generation 0 is never valid, which
   // is what makes an uninitialized HandleRef fail loudly.
   entry.generation = nextGeneration_++;
@@ -173,10 +184,47 @@ std::shared_ptr<NativeSerializable> SerializableTable::find(uint32_t slot,
   return entry.payload;
 }
 
+void SerializableTable::retainRef(uint32_t slot, uint32_t generation) RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  if (slot >= slots_.size()) {
+    return;
+  }
+  SlotEntry& entry = slots_[slot];
+  if (entry.live && entry.generation == generation && generation != 0) {
+    entry.jsRefs += 1;
+  }
+}
+
+void SerializableTable::releaseRef(uint32_t slot, uint32_t generation) RW_EXCLUDES(mu_) {
+  std::shared_ptr<NativeSerializable> dropped;
+  {
+    reanimated_core::ScopedLock guard(mu_);
+    if (slot >= slots_.size()) {
+      return;
+    }
+    SlotEntry& entry = slots_[slot];
+    if (!entry.live || entry.generation != generation || generation == 0) {
+      return;
+    }
+    if (entry.jsRefs > 0) {
+      entry.jsRefs -= 1;
+    }
+    if (entry.jsRefs == 0) {
+      dropped = std::move(entry.payload);
+      entry.live = false;
+      freeSlots_.push_back(slot);
+      if (live_ > 0) {
+        live_ -= 1;
+      }
+    }
+  }
+}
+
 void SerializableTable::clear() RW_EXCLUDES(mu_) {
   reanimated_core::ScopedLock guard(mu_);
   for (SlotEntry& entry : slots_) {
     entry.payload.reset();
+    entry.jsRefs = 0;
     entry.live = false;
   }
   freeSlots_.clear();

@@ -764,6 +764,9 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
     }, [props]);
 
     const elementProps: AnyProps = { ...resolveAnimatedProps(props), ref: setRef };
+    if (typeof (globalThis as unknown as { document?: unknown }).document === 'undefined') {
+      elementProps.collapsable = elementProps.collapsable ?? false;
+    }
     const isJestEnv =
       typeof (globalThis as { jest?: unknown }).jest !== 'undefined' ||
       (typeof process !== 'undefined' && process.env?.JEST_WORKER_ID !== undefined);

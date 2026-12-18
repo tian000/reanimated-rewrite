@@ -214,18 +214,26 @@ class NativeSerializable {
 // handle references), so a value graph that contains a reference fails the
 // bridge's fast path and is encoded by `WorkletsCodec` instead, which is exactly
 // where the reference's (slot, generation, kind) triple is written.
+class SerializableTable;
+
 class SerializableRefHostObject final : public reanimated_core::BridgeRefHostObject {
  public:
   SerializableRefHostObject(uint32_t slot,
                             uint32_t generation,
                             SerializableKind kind,
-                            size_t retainedBytes)
+                            size_t retainedBytes,
+                            std::weak_ptr<void> owner = {},
+                            SerializableTable* table = nullptr)
       : slot_(slot),
         generation_(generation),
         kind_(kind),
-        retainedBytes_(retainedBytes) {
+        retainedBytes_(retainedBytes),
+        owner_(std::move(owner)),
+        table_(table) {
     RW_ASSERT(generation_ != 0);
   }
+
+  ~SerializableRefHostObject() override;
 
   [[nodiscard]] reanimated_core::BridgeRefKind refKind() const noexcept override {
     return reanimated_core::BridgeRefKind::Handle;
@@ -249,6 +257,8 @@ class SerializableRefHostObject final : public reanimated_core::BridgeRefHostObj
   uint32_t generation_{0};
   SerializableKind kind_{SerializableKind::Value};
   size_t retainedBytes_{0};
+  std::weak_ptr<void> owner_{};
+  SerializableTable* table_{nullptr};
 };
 
 // Generation-checked table of serializable payloads.
@@ -269,6 +279,9 @@ class SerializableTable {
   std::shared_ptr<NativeSerializable> find(uint32_t slot, uint32_t generation) const
       RW_EXCLUDES(mu_);
 
+  void retainRef(uint32_t slot, uint32_t generation) RW_EXCLUDES(mu_);
+  void releaseRef(uint32_t slot, uint32_t generation) RW_EXCLUDES(mu_);
+
   // Drops every payload (runtime teardown, P4).
   void clear() RW_EXCLUDES(mu_);
 
@@ -280,6 +293,7 @@ class SerializableTable {
   struct SlotEntry {
     std::shared_ptr<NativeSerializable> payload;
     uint32_t generation{0};
+    uint32_t jsRefs{0};
     bool live{false};
   };
 

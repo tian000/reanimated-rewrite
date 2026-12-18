@@ -827,6 +827,9 @@ function readEntry(entry: MappingEntry, key: object): Clone | undefined {
  * clone only when that is safe (see `serializableMappingCache`).
  */
 function recordEntry(key: object, created: Clone, persist: boolean): void {
+  if (created.ref === null || created.ref === undefined || typeof created.ref !== 'object') {
+    return;
+  }
   const holds = bearsRemoteFunction(created);
   serializableMappingEntries.set(
     created.ref,

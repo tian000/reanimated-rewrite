@@ -1,6 +1,7 @@
 #include "WorkletsEngine.h"
 
 #include <algorithm>
+#include <unordered_set>
 #include <utility>
 
 #include "WorkletsProxy.h"
@@ -264,25 +265,43 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
   // requestAnimationFrame / requestAnimationFrameFinalizer / queueMicrotask all
   // funnel into the run loop of the runtime that owns them, so a callback runs at
   // the same boundary React Native's own frame callbacks run at.
-  const auto installScheduler = [&runtime, &global, weak, runtimeId](const char* name,
-                                                                    TaskSlot slot) {
+  auto nextRafHandle = std::make_shared<std::atomic<uint32_t>>(1);
+  auto cancelledRafMu = std::make_shared<std::mutex>();
+  auto cancelledRaf = std::make_shared<std::unordered_set<uint32_t>>();
+
+  const auto installScheduler = [&runtime, &global, weak, runtimeId, nextRafHandle,
+                                 cancelledRafMu, cancelledRaf](const char* name,
+                                                               TaskSlot slot) {
     global.setProperty(
         runtime, name,
         jsi::Function::createFromHostFunction(
             runtime, jsi::PropNameID::forAscii(runtime, name), 1,
-            [weak, runtimeId, slot](jsi::Runtime& rt, const jsi::Value&,
-                                    const jsi::Value* args, size_t count) {
+            [weak, runtimeId, slot, nextRafHandle, cancelledRafMu, cancelledRaf](
+                jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
               const std::shared_ptr<WorkletsEngine> engine = weak.lock();
               if (engine == nullptr || count < 1 || !args[0].isObject() ||
                   !args[0].getObject(rt).isFunction(rt)) {
                 return jsi::Value::undefined();
               }
-              // A strong handle is required: the JS function outlives this call.
-              auto callback = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
-              const bool posted = engine->postScheduled(runtimeId, slot, [callback](jsi::Runtime& target) {
-                (void)callback->call(target, 0, nullptr);
-              });
-              return jsi::Value(static_cast<double>(posted ? 1 : 0));
+              auto callback =
+                  std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+              const uint32_t handle = nextRafHandle->fetch_add(1, std::memory_order_acq_rel);
+              const bool isFrame = (slot == TaskSlot::Frame);
+              const bool posted = engine->postScheduled(
+                  runtimeId, slot,
+                  [callback, handle, isFrame, cancelledRafMu, cancelledRaf](jsi::Runtime& target) {
+                    if (isFrame) {
+                      std::lock_guard<std::mutex> guard(*cancelledRafMu);
+                      if (cancelledRaf->erase(handle) > 0) {
+                        return;
+                      }
+                      const jsi::Value ts(android::nowMs());
+                      (void)callback->call(target, &ts, static_cast<size_t>(1));
+                      return;
+                    }
+                    (void)callback->call(target);
+                  });
+              return jsi::Value(static_cast<double>(posted ? handle : 0));
             }));
   };
   installScheduler("requestAnimationFrame", TaskSlot::Frame);
@@ -293,10 +312,13 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
       runtime, "cancelAnimationFrame",
       jsi::Function::createFromHostFunction(
           runtime, jsi::PropNameID::forAscii(runtime, "cancelAnimationFrame"), 1,
-          [](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
-            // The run loop has no per-callback cancellation: a cancelled callback
-            // is skipped by the frame batch it was registered in, which keeps the
-            // bound of the frame queue intact without a second index (P2).
+          [cancelledRafMu, cancelledRaf](jsi::Runtime&, const jsi::Value&,
+                                         const jsi::Value* args, size_t count) {
+            if (count >= 1 && args[0].isNumber()) {
+              const uint32_t handle = static_cast<uint32_t>(args[0].getNumber());
+              std::lock_guard<std::mutex> guard(*cancelledRafMu);
+              cancelledRaf->insert(handle);
+            }
             return jsi::Value::undefined();
           }));
 }
@@ -354,12 +376,23 @@ jsi::Value WorkletsEngine::makeReference(RuntimeContext& context,
   jsi::Runtime& runtime = *context.runtime;
   RW_ASSERT(payload != nullptr);
   RW_ASSERT(payload->hasHandle());
+  const bool purePayload =
+      (payload->payload() == nullptr || payload->payload()->stats().refCount == 0);
+  const bool recycleOnGc =
+      (payload->kind() == SerializableKind::Value && payload->payload() != nullptr && purePayload) ||
+      (payload->kind() == SerializableKind::Worklet && purePayload);
+  if (recycleOnGc) {
+    serializables_.retainRef(payload->handleSlot(), payload->handleGeneration());
+  }
   auto host = std::make_shared<SerializableRefHostObject>(
-      payload->handleSlot(), payload->handleGeneration(), payload->kind(), payload->retainedBytes());
+      payload->handleSlot(), payload->handleGeneration(), payload->kind(), payload->retainedBytes(),
+      recycleOnGc ? std::weak_ptr<void>(weak_from_this()) : std::weak_ptr<void>{},
+      recycleOnGc ? &serializables_ : nullptr);
   jsi::Object object = runtime.createObject(std::move(host));
   // P2: the native bytes this reference stands for are reported to Hermes, so the
   // payload is reclaimed under memory pressure instead of waiting for a gc().
-  object.setExternalMemoryPressure(runtime, payload->retainedBytes());
+  const size_t pressure = std::max<size_t>(payload->retainedBytes(), 512u);
+  object.setExternalMemoryPressure(runtime, pressure);
   return jsi::Value(std::move(object));
 }
 
@@ -677,7 +710,9 @@ jsi::Value WorkletsEngine::invokeWorklet(RuntimeContext& context,
     closure = jsi::Value(std::move(empty));
   }
   thisObject.setProperty(runtime, "__closure", std::move(closure));
-  thisObject.setProperty(runtime, "_recur", jsi::Value(runtime, function));
+  jsi::Function bindFn = function.getPropertyAsFunction(runtime, "bind");
+  jsi::Value boundRecur = bindFn.callWithThis(runtime, function, jsi::Value(runtime, thisObject));
+  thisObject.setProperty(runtime, "_recur", std::move(boundRecur));
   return function.callWithThis(runtime, thisObject, args, count);
 }
 
@@ -1247,17 +1282,27 @@ jsi::Value WorkletsEngine::runOnUISync(RuntimeContext& caller, const jsi::Value&
           result.error = "the UI runtime went away";
           return;
         }
-        const jsi::Value value = self->invokeWorklet(*context, *payload, nullptr, 0);
-        result.frame = self->codec_.encode(*context, value);
-        result.ok = result.frame != nullptr;
-        if (!result.ok) {
-          result.error = "the UI runtime could not encode the result";
+        try {
+          const jsi::Value value = self->invokeWorklet(*context, *payload, nullptr, 0);
+          result.frame = self->codec_.encode(*context, value);
+          result.ok = result.frame != nullptr;
+          if (!result.ok) {
+            result.error = "the UI runtime could not encode the result";
+          }
+        } catch (const jsi::JSError& err) {
+          result.ok = false;
+          result.error = err.getMessage();
+          if (!err.getStack().empty()) {
+            result.error += "\n[UI] " + err.getStack();
+          }
+        } catch (const std::exception& ex) {
+          result.ok = false;
+          result.error = ex.what();
         }
       });
   endWaitForUi();
   if (!outcome.ok) {
-    throw jsi::JSError(callerRuntime,
-                       "runOnUISync failed: " + (outcome.error.empty() ? "unknown" : outcome.error));
+    throw jsi::JSError(callerRuntime, outcome.error.empty() ? "runOnUISync failed" : outcome.error);
   }
   if (outcome.frame == nullptr) {
     return jsi::Value::undefined();
@@ -1307,6 +1352,9 @@ void WorkletsEngine::drainJsQueue() {
       rnQueue_.erase(rnQueue_.begin());
     }
     runRnJob(job);
+    if (rn_.valid()) {
+      (void)rn_.runtime->drainMicrotasks();
+    }
   }
   // The bounded drain ran out: ask for another turn instead of starving the rest.
   {
