@@ -58,10 +58,34 @@ function bridgeRequire(id: string): unknown | undefined {
  * Loads an optional host module (`react`, `react-native`, ...). Returns `null`
  * when the module is unavailable instead of throwing, so that pure helpers stay
  * usable outside of a React Native host.
+ *
+ * Uses static string literals for known peer/internal modules so Metro's
+ * static bundler resolves them into the RN bundle instead of failing on a
+ * dynamic `require(id)` call at runtime.
  */
 export function tryRequire<T>(id: string): T | null {
-  const loaded = bridgeRequire(id);
-  return loaded === undefined || loaded === null ? null : (loaded as T);
+  try {
+    if (typeof require === 'function') {
+      switch (id) {
+        case 'react':
+          return (require('react') as T) ?? null;
+        case 'react-native':
+          return (require('react-native') as T) ?? null;
+        case 'react-native-worklets':
+          return (require('react-native-worklets') as T) ?? null;
+        case 'react-native-reanimated/package.json':
+          return (require('../../package.json') as T) ?? null;
+        case 'react-native-reanimated/src/specs/NativeReanimatedModule':
+          return (require('../specs/NativeReanimatedModule') as T) ?? null;
+        default:
+          break;
+      }
+    }
+    const loaded = bridgeRequire(id);
+    return loaded === undefined || loaded === null ? null : (loaded as T);
+  } catch {
+    return null;
+  }
 }
 
 /** Loads a required host module, throwing a message that names the offender. */

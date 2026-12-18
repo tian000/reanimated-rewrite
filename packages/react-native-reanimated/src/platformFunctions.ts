@@ -70,6 +70,26 @@ export function scrollTo(
   y: number,
   animated: boolean
 ): void {
+  'worklet';
+  const proxy = (
+    globalThis as unknown as {
+      __reanimatedModuleProxy?: {
+        scrollTo?: (tag: number, x: number, y: number, animated: boolean) => void;
+      };
+    }
+  ).__reanimatedModuleProxy;
+  if (proxy !== undefined && typeof proxy.scrollTo === 'function') {
+    const tag =
+      typeof animatedRef === 'function'
+        ? (animatedRef as () => number | null)()
+        : typeof animatedRef === 'number'
+          ? animatedRef
+          : null;
+    if (typeof tag === 'number' && tag >= 0) {
+      proxy.scrollTo(tag, x, y, animated);
+      return;
+    }
+  }
   const instance = instanceOf(animatedRef);
   const scrollable = instance?.getScrollableNode?.() ?? instance;
   if (scrollable === null || scrollable === undefined) {

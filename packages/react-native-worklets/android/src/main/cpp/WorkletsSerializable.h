@@ -91,13 +91,21 @@ class SynchronizableSlot {
 };
 
 // One serializable payload.
+class SerializableTable;
+
 class NativeSerializable {
  public:
   explicit NativeSerializable(SerializableKind kind) noexcept : kind_(kind) {}
-  ~NativeSerializable() = default;
+  ~NativeSerializable();
 
   NativeSerializable(const NativeSerializable&) = delete;
   NativeSerializable& operator=(const NativeSerializable&) = delete;
+
+  // Retains child HandleRefs encoded inside `payload_` for the lifetime of this
+  // payload, releasing them automatically when this payload is destroyed (P4).
+  void adoptChildRefs(std::weak_ptr<void> owner,
+                      SerializableTable* table,
+                      std::vector<std::pair<uint32_t, uint32_t>> refs);
 
   [[nodiscard]] SerializableKind kind() const noexcept { return kind_; }
 
@@ -204,6 +212,9 @@ class NativeSerializable {
   uint32_t hostRuntimeId_{0};
   uint32_t handleSlot_{0};
   uint32_t handleGeneration_{0};
+  std::weak_ptr<void> childTableOwner_{};
+  SerializableTable* childTable_{nullptr};
+  std::vector<std::pair<uint32_t, uint32_t>> childRefs_;
 };
 
 // The JS-visible reference: a HostObject that carries the generation-checked

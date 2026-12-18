@@ -439,10 +439,13 @@ jsi::Value dispatchMemory(const EnginePtr& engine, RuntimeContext& context, cons
                                           static_cast<uint32_t>(numberArg(args, count, 1))));
   }
   if (name == "registerCustomSerializable") {
-    // The registry lives in JS (`globalThis.__customSerializationRegistry`); native
-    // reads it when it unpacks. Recording the type id keeps the bound explicit.
-    android::logInfo("custom serializable registered (type id %u)",
-                     static_cast<uint32_t>(numberArg(args, count, 3)));
+    const uint32_t typeId = static_cast<uint32_t>(numberArg(args, count, 3));
+    const std::shared_ptr<NativeSerializable> unpackPayload =
+        engine->resolveReference(context, argAt(runtime, args, count, 2));
+    if (unpackPayload != nullptr) {
+      engine->registerCustomUnpacker(typeId, unpackPayload);
+    }
+    android::logInfo("custom serializable registered (type id %u)", typeId);
     return jsi::Value::undefined();
   }
   if (name == "createShareable") {

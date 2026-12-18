@@ -112,6 +112,21 @@ function settleUiAsync(id: number, ok: boolean, value: unknown): void {
   }
 }
 
+function uiAsyncRunner(
+  fn: (...args: unknown[]) => unknown,
+  args: unknown[],
+  id: number,
+  settle: (id: number, ok: boolean, value: unknown) => void
+): void {
+  'worklet';
+  try {
+    const res = fn(...args);
+    settle(id, true, res);
+  } catch (error) {
+    settle(id, false, error);
+  }
+}
+
 /** Runs a worklet on the UI Runtime and settles a promise with its result. */
 export function runOnUIAsync<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
@@ -123,16 +138,13 @@ export function runOnUIAsync<Args extends unknown[], ReturnValue>(
       resolve: resolve as (v: unknown) => void,
       reject,
     });
-    const onUI = (): void => {
-      'worklet';
-      try {
-        const res = worklet(...args);
-        scheduleOnRN(settleUiAsync, id, true, res);
-      } catch (error) {
-        scheduleOnRN(settleUiAsync, id, false, error);
-      }
-    };
-    scheduleOnUI(onUI);
+    scheduleOnUI(
+      uiAsyncRunner,
+      worklet as (...args: unknown[]) => unknown,
+      args,
+      id,
+      settleUiAsync
+    );
   });
 }
 

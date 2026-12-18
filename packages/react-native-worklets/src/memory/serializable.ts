@@ -235,7 +235,7 @@ export function createSerializableWorklet<
 export function createSerializableRemoteFunction<
   TValue extends (...args: never[]) => unknown,
 >(value: TValue): SerializableRef<TValue> {
-  return cloneFunction(value as unknown as Function, false)
+  return cloneFunction(value as unknown as Function, false, 0)
     .ref as unknown as SerializableRef<TValue>;
 }
 
@@ -334,7 +334,7 @@ function clone(
   if (typeof value === 'function') {
     return hasWorkletHash(value)
       ? cloneWorklet(value, shouldPersistRemote, depth)
-      : cloneFunction(value, shouldPersistRemote);
+      : cloneFunction(value, shouldPersistRemote, depth);
   }
   return clonePrimitive(value);
 }
@@ -628,6 +628,13 @@ function cloneCustomSerializable(
   shouldPersistRemote: boolean,
   depth: number
 ): Clone {
+  const cached = serializableMappingEntries.get(value);
+  if (cached !== undefined) {
+    const hit = readEntry(cached, value);
+    if (hit !== undefined) {
+      return hit;
+    }
+  }
   // Only the packed representation is part of this clone; whatever `determine`
   // or `pack` serialize on their own belongs to the values they serialized.
   const packed = match.entry.pack(value) as unknown;
@@ -638,13 +645,23 @@ function cloneCustomSerializable(
   } finally {
     popPath();
   }
-  return {
-    ref: WorkletsModule.createCustomSerializable(data.ref, match.index),
-    holds: bearsRemoteFunction(data),
-  };
+  const ref = WorkletsModule.createCustomSerializable(data.ref, match.index);
+  const holds = bearsRemoteFunction(data);
+  if (!holds) {
+    serializableMappingEntries.set(value, ref);
+  }
+  return { ref, holds };
 }
 
-function cloneFunction(fun: Function, shouldPersistRemote: boolean): Clone {
+function cloneFunction(
+  fun: Function,
+  shouldPersistRemote: boolean,
+  depth: number
+): Clone {
+  const custom = findCustomSerializable(fun as object);
+  if (custom !== undefined) {
+    return cloneCustomSerializable(custom, fun as object, shouldPersistRemote, depth);
+  }
   const entry = serializableMappingEntries.get(fun as object);
   if (entry !== undefined) {
     const hit = readEntry(entry, fun as object);
@@ -876,15 +893,25 @@ function answersHostObjectProbe(value: object): boolean {
   }
 }
 
+let inCustomDetermine = false;
+
 function findCustomSerializable(value: object): CustomSerializableMatch | undefined {
-  const registry = getCustomSerializationRegistry();
-  for (let index = 0; index < registry.length; index += 1) {
-    const entry = registry[index];
-    if (entry.determine(value)) {
-      return { entry, index };
-    }
+  if (inCustomDetermine) {
+    return undefined;
   }
-  return undefined;
+  const registry = getCustomSerializationRegistry();
+  inCustomDetermine = true;
+  try {
+    for (let index = 0; index < registry.length; index += 1) {
+      const entry = registry[index];
+      if (entry.determine(value)) {
+        return { entry, index };
+      }
+    }
+    return undefined;
+  } finally {
+    inCustomDetermine = false;
+  }
 }
 
 function enterValue(value: object): void {

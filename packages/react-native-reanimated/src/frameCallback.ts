@@ -8,10 +8,17 @@ import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { monotonicNow, tryRequire } from './internal/runtime';
 
 interface WorkletsScheduleApi {
+  WorkletsModule?: unknown;
   scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
 }
 
 function isNativeUiAvailable(): boolean {
+  const worklets = tryRequire<WorkletsScheduleApi>('react-native-worklets');
+  if (worklets !== null) {
+    // Accessing `WorkletsModule` forces Metro's inlineRequires to install
+    // `globalThis.__workletsModuleProxy` synchronously before we check it.
+    void worklets.WorkletsModule;
+  }
   return (globalThis as unknown as { __workletsModuleProxy?: unknown }).__workletsModuleProxy !== undefined;
 }
 
@@ -97,6 +104,7 @@ export function registerFrameCallback(callback: (frameInfo: FrameInfo) => void):
             { active: boolean; cb: (info: FrameInfo) => void; startTime: number | null; lastTime: number | null }
           >;
           __reanimatedUiFrameLoopRunning?: boolean;
+          __reanimatedUiFrameStep?: (ts: number) => void;
           requestAnimationFrame?: (fn: (ts: number) => void) => number;
         };
         if (g.__reanimatedUiFrameCallbacks === undefined) {
@@ -110,11 +118,19 @@ export function registerFrameCallback(callback: (frameInfo: FrameInfo) => void):
         };
         if (!g.__reanimatedUiFrameLoopRunning && typeof g.requestAnimationFrame === 'function') {
           g.__reanimatedUiFrameLoopRunning = true;
-          const step = (ts: number): void => {
-            'worklet';
-            const map = g.__reanimatedUiFrameCallbacks;
+          g.__reanimatedUiFrameStep = (ts: number): void => {
+            const uiGlobal = globalThis as unknown as {
+              __reanimatedUiFrameCallbacks?: Record<
+                number,
+                { active: boolean; cb: (info: FrameInfo) => void; startTime: number | null; lastTime: number | null }
+              >;
+              __reanimatedUiFrameLoopRunning?: boolean;
+              __reanimatedUiFrameStep?: (ts: number) => void;
+              requestAnimationFrame?: (fn: (ts: number) => void) => number;
+            };
+            const map = uiGlobal.__reanimatedUiFrameCallbacks;
             if (map === undefined) {
-              g.__reanimatedUiFrameLoopRunning = false;
+              uiGlobal.__reanimatedUiFrameLoopRunning = false;
               return;
             }
             const keys = Object.keys(map);
@@ -137,13 +153,17 @@ export function registerFrameCallback(callback: (frameInfo: FrameInfo) => void):
               item.lastTime = ts;
               item.cb(info);
             }
-            if (anyActive && typeof g.requestAnimationFrame === 'function') {
-              g.requestAnimationFrame(step);
+            if (
+              anyActive &&
+              typeof uiGlobal.requestAnimationFrame === 'function' &&
+              typeof uiGlobal.__reanimatedUiFrameStep === 'function'
+            ) {
+              uiGlobal.requestAnimationFrame(uiGlobal.__reanimatedUiFrameStep);
             } else {
-              g.__reanimatedUiFrameLoopRunning = false;
+              uiGlobal.__reanimatedUiFrameLoopRunning = false;
             }
           };
-          g.requestAnimationFrame(step);
+          g.requestAnimationFrame(g.__reanimatedUiFrameStep);
         }
       },
       id,

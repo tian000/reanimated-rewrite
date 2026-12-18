@@ -99,8 +99,57 @@ Java_com_reanimatedrewrite_reanimated_ReanimatedModule_nativeInstallProxy(JNIEnv
   return JNI_TRUE;
 }
 
+namespace {
+std::atomic<facebook::jsi::Runtime*> gUiRuntime{nullptr};
+}  // namespace
+
+extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_ui(
+    void* jsiRuntime) {
+  if (jsiRuntime == nullptr) {
+    return;
+  }
+  auto* runtime = static_cast<facebook::jsi::Runtime*>(jsiRuntime);
+  gUiRuntime.store(runtime, std::memory_order_release);
+  const std::shared_ptr<ReanimatedProxy> proxy = liveProxy();
+  if (proxy == nullptr) {
+    return;
+  }
+  runtime->global().setProperty(
+      *runtime, "__reanimatedModuleProxy",
+      facebook::jsi::Object::createFromHostObject(*runtime, proxy));
+  rnr::platform::logInfo("installed __reanimatedModuleProxy on UI runtime");
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_reanimatedrewrite_reanimated_ReanimatedUiOperations_nativeDispatchScrollEvent(
+    JNIEnv*, jclass, jint viewTag, jdouble x, jdouble y) {
+  auto* runtime = gUiRuntime.load(std::memory_order_acquire);
+  if (runtime == nullptr) {
+    return;
+  }
+  try {
+    const facebook::jsi::Value fn =
+        runtime->global().getProperty(*runtime, "__reanimatedDispatchScrollEvent");
+    if (!fn.isObject() || !fn.getObject(*runtime).isFunction(*runtime)) {
+      return;
+    }
+    const facebook::jsi::Value args[3] = {
+        facebook::jsi::Value(static_cast<double>(viewTag)),
+        facebook::jsi::Value(x),
+        facebook::jsi::Value(y),
+    };
+    (void)fn.getObject(*runtime).getFunction(*runtime).call(
+        *runtime, static_cast<const facebook::jsi::Value*>(args), static_cast<size_t>(3));
+  } catch (const facebook::jsi::JSError& err) {
+    rnr::platform::logError("nativeDispatchScrollEvent error: %s", err.getMessage().c_str());
+  } catch (const std::exception& err) {
+    rnr::platform::logError("nativeDispatchScrollEvent error: %s", err.what());
+  }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_reanimatedrewrite_reanimated_ReanimatedModule_nativeTeardown(JNIEnv*, jobject) {
+  gUiRuntime.store(nullptr, std::memory_order_release);
   releaseProxy();
 }
 

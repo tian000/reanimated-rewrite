@@ -18,6 +18,7 @@ interface SynchronizableLike<T = unknown> {
 }
 
 interface WorkletsSyncApi {
+  WorkletsModule?: unknown;
   createSynchronizable?: <T>(initial: T) => SynchronizableLike<T>;
   registerCustomSerializable?: (data: {
     name?: string;
@@ -30,12 +31,15 @@ interface WorkletsSyncApi {
 let customSharedValueRegistered = false;
 
 function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
-  const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
-  if (g.__workletsModuleProxy === undefined) {
-    return null;
-  }
   const worklets = tryRequire<WorkletsSyncApi>('react-native-worklets');
   if (worklets === null || typeof worklets.createSynchronizable !== 'function') {
+    return null;
+  }
+  // Accessing `WorkletsModule` forces Metro's inlineRequires to initialize
+  // NativeWorklets.ts and install `globalThis.__workletsModuleProxy` synchronously.
+  void worklets.WorkletsModule;
+  const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
+  if (g.__workletsModuleProxy === undefined) {
     return null;
   }
   if (!customSharedValueRegistered && typeof worklets.registerCustomSerializable === 'function') {
@@ -191,6 +195,9 @@ function valueSetter<Value>(mutable: Mutable<Value>, next: Value): void {
   emitWrite(mutable);
 }
 
+/** Dedicated prototype so `serializable.ts` routes SharedValues to `findCustomSerializable`. */
+const SharedValuePrototype = Object.create(Object.prototype) as object;
+
 /**
  * Creates a shared value. Prefer `useSharedValue` inside components; this is
  * the primitive it builds on.
@@ -264,6 +271,7 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
     },
   };
   if (sync !== null) {
+    Object.setPrototypeOf(mutable, SharedValuePrototype);
     Object.defineProperty(mutable, '__sync', {
       value: sync,
       enumerable: false,

@@ -103,8 +103,12 @@ class WorkletsCodec {
 
   // Encodes one value. Returns nullptr when the value cannot cross a runtime
   // boundary (a symbol, a Proxy that throws, a value beyond the frame bounds).
-  std::shared_ptr<const reanimated_core::Frame> encode(RuntimeContext& context,
-                                                       const facebook::jsi::Value& value);
+  // When `outRefs` is non-null, appends every `(slot, generation)` HandleRef
+  // written into the Frame so the caller can retain child lifetimes (P4).
+  std::shared_ptr<const reanimated_core::Frame> encode(
+      RuntimeContext& context,
+      const facebook::jsi::Value& value,
+      std::vector<std::pair<uint32_t, uint32_t>>* outRefs = nullptr);
 
   // Decodes one Frame into a value of `context`. Returns `undefined` and clears
   // `ok` when the frame is malformed or a payload is gone.

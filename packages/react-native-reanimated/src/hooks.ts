@@ -379,11 +379,82 @@ export function useAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<TRe
   return ref.current;
 }
 
+let animatedRefSerializableRegistered = false;
+let nextScrollHandlerId = 1;
+
+interface WorkletsBridgeApi {
+  WorkletsModule?: unknown;
+  createSynchronizable?: <T>(initial: T) => {
+    getBlocking: () => T;
+    setBlocking: (next: T) => void;
+  };
+  registerCustomSerializable?: (data: {
+    name?: string;
+    determine: (value: object) => boolean;
+    pack: (value: object) => unknown;
+    unpack: (value: unknown) => object;
+  }) => void;
+  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+}
+
+function getNativeWorkletsBridge(): WorkletsBridgeApi | null {
+  const worklets = tryRequire<WorkletsBridgeApi>('react-native-worklets');
+  if (worklets === null) {
+    return null;
+  }
+  void worklets.WorkletsModule;
+  const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
+  if (g.__workletsModuleProxy === undefined) {
+    return null;
+  }
+  return worklets;
+}
+
+function ensureAnimatedRefSerializable(): WorkletsBridgeApi | null {
+  const worklets = getNativeWorkletsBridge();
+  if (worklets === null || typeof worklets.createSynchronizable !== 'function') {
+    return null;
+  }
+  if (!animatedRefSerializableRegistered && typeof worklets.registerCustomSerializable === 'function') {
+    animatedRefSerializableRegistered = true;
+    worklets.registerCustomSerializable({
+      name: 'reanimated.animatedRef',
+      determine: (value: object): boolean => {
+        'worklet';
+        return (
+          value !== null &&
+          (typeof value === 'function' || typeof value === 'object') &&
+          '_isReanimatedAnimatedRef' in value &&
+          '__tagSync' in value
+        );
+      },
+      pack: (value: object): unknown => {
+        'worklet';
+        return (value as { __tagSync: unknown }).__tagSync;
+      },
+      unpack: (packed: unknown): object => {
+        'worklet';
+        const sync = packed as { getBlocking: () => number | null };
+        const fn = (): number | null => sync.getBlocking();
+        (fn as unknown as { getTag: () => number | null }).getTag = (): number | null =>
+          sync.getBlocking();
+        return fn;
+      },
+    });
+  }
+  return worklets;
+}
+
 /** Creates an animated ref outside of a component (also used by tests). */
 export function createAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<TRef> {
   const observers = new Set<AnimatedRefObserver>();
   const cleanups = new Map<AnimatedRefObserver, () => void>();
   const state: { current: TRef | null } = { current: null };
+  const worklets = ensureAnimatedRefSerializable();
+  const tagSync =
+    worklets?.createSynchronizable !== undefined
+      ? worklets.createSynchronizable<number | null>(null)
+      : null;
 
   const resolveTag = (instance: unknown): number | null => {
     const direct = viewTagOf(instance);
@@ -425,6 +496,9 @@ export function createAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<
     const nextRef = (args[0] ?? null) as TRef | null;
     state.current = nextRef;
     const nextTag = resolveTag(nextRef);
+    if (tagSync !== null) {
+      tagSync.setBlocking(nextTag);
+    }
     if (nextTag === null) {
       if (lastObservedTag !== null && !pendingDetach) {
         pendingDetach = true;
@@ -473,6 +547,18 @@ export function createAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<
     };
   };
   animatedRef.getTag = (): number | null => resolveTag(state.current);
+  if (tagSync !== null) {
+    Object.defineProperty(animatedRef, '_isReanimatedAnimatedRef', {
+      value: true,
+      enumerable: false,
+      configurable: true,
+    });
+    Object.defineProperty(animatedRef, '__tagSync', {
+      value: tagSync,
+      enumerable: false,
+      configurable: true,
+    });
+  }
   return animatedRef;
 }
 
@@ -524,6 +610,90 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
       }
     };
   }
+
+  const handlerIdRef = React.useRef<number>(-1);
+  if (handlerIdRef.current < 0) {
+    handlerIdRef.current = nextScrollHandlerId;
+    nextScrollHandlerId += 1;
+  }
+  const handlerId = handlerIdRef.current;
+
+  React.useEffect(() => {
+    const worklets = getNativeWorkletsBridge();
+    const onScrollWorklet = handlersRef.current.onScroll;
+    if (
+      worklets === null ||
+      typeof worklets.scheduleOnUI !== 'function' ||
+      typeof onScrollWorklet !== 'function'
+    ) {
+      return undefined;
+    }
+    worklets.scheduleOnUI(
+      (id: number, cb: (event: Record<string, unknown>, ctx: Record<string, unknown>) => void) => {
+        'worklet';
+        const g = globalThis as unknown as {
+          __reanimatedScrollHandlers?: Record<
+            number,
+            {
+              cb: (event: Record<string, unknown>, ctx: Record<string, unknown>) => void;
+              ctx: Record<string, unknown>;
+            }
+          >;
+          __reanimatedDispatchScrollEvent?: (viewTag: number, x: number, y: number) => void;
+        };
+        if (g.__reanimatedScrollHandlers === undefined) {
+          g.__reanimatedScrollHandlers = {};
+        }
+        g.__reanimatedScrollHandlers[id] = { cb, ctx: {} };
+        if (g.__reanimatedDispatchScrollEvent === undefined) {
+          g.__reanimatedDispatchScrollEvent = (viewTag: number, x: number, y: number): void => {
+            const uiGlobal = globalThis as unknown as {
+              __reanimatedScrollHandlers?: Record<
+                number,
+                {
+                  cb: (event: Record<string, unknown>, ctx: Record<string, unknown>) => void;
+                  ctx: Record<string, unknown>;
+                }
+              >;
+            };
+            const map = uiGlobal.__reanimatedScrollHandlers;
+            if (map === undefined) {
+              return;
+            }
+            const event: Record<string, unknown> = {
+              eventName: 'onScroll',
+              contentOffset: { x, y },
+              target: viewTag,
+            };
+            const keys = Object.keys(map);
+            for (let i = 0; i < keys.length; i += 1) {
+              const entry = map[Number(keys[i])];
+              if (entry !== undefined && typeof entry.cb === 'function') {
+                entry.cb(event, entry.ctx);
+              }
+            }
+          };
+        }
+      },
+      handlerId,
+      onScrollWorklet as (event: Record<string, unknown>, ctx: Record<string, unknown>) => void
+    );
+    return () => {
+      const cleanupWorklets = getNativeWorkletsBridge();
+      if (cleanupWorklets !== null && typeof cleanupWorklets.scheduleOnUI === 'function') {
+        cleanupWorklets.scheduleOnUI((id: number) => {
+          'worklet';
+          const g = globalThis as unknown as {
+            __reanimatedScrollHandlers?: Record<number, unknown>;
+          };
+          if (g.__reanimatedScrollHandlers !== undefined) {
+            delete g.__reanimatedScrollHandlers[id];
+          }
+        }, handlerId);
+      }
+    };
+  }, [handlerId, dependenciesKey(dependencies)]);
+
   return processedRef.current;
 }
 

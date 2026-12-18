@@ -9,6 +9,23 @@ namespace rnw {
 
 namespace {
 
+thread_local std::vector<std::pair<uint32_t, uint32_t>>* gActiveEncodeRefs = nullptr;
+
+struct EncodeRefsScope {
+  std::vector<std::pair<uint32_t, uint32_t>>* previous;
+  explicit EncodeRefsScope(std::vector<std::pair<uint32_t, uint32_t>>* next) noexcept
+      : previous(gActiveEncodeRefs) {
+    gActiveEncodeRefs = next;
+  }
+  ~EncodeRefsScope() { gActiveEncodeRefs = previous; }
+};
+
+void recordEncodedRef(uint32_t slot, uint32_t generation) {
+  if (gActiveEncodeRefs != nullptr && generation != 0) {
+    gActiveEncodeRefs->emplace_back(slot, generation);
+  }
+}
+
 namespace jsi = facebook::jsi;
 using reanimated_core::Frame;
 using reanimated_core::FrameReader;
@@ -156,10 +173,13 @@ bool WorkletsCodec::readString(const Frame& frame, std::string& out) {
 
 // --- encode -----------------------------------------------------------------
 
-std::shared_ptr<const Frame> WorkletsCodec::encode(RuntimeContext& context,
-                                                   const jsi::Value& value) {
+std::shared_ptr<const Frame> WorkletsCodec::encode(
+    RuntimeContext& context,
+    const jsi::Value& value,
+    std::vector<std::pair<uint32_t, uint32_t>>* outRefs) {
   reanimated_core::assertNoCoreLockHeldForJsi();
   RW_ASSERT(context.runtime != nullptr);
+  EncodeRefsScope refsScope(outRefs);
   jsi::Runtime& runtime = *context.runtime;
   // Fast path: the core bridge encodes every plain value (and a value graph made
   // only of containers) with its prop-name and cycle machinery.
@@ -206,6 +226,7 @@ bool WorkletsCodec::writeValue(RuntimeContext& context,
     if (serializable == nullptr || !serializable->hasHandle()) {
       return false;
     }
+    recordEncodedRef(serializable->handleSlot(), serializable->handleGeneration());
     return writer.writeHandleRef(serializable->handleSlot(), serializable->handleGeneration(),
                                  static_cast<uint8_t>(SerializableKind::BigInt));
   }
@@ -236,6 +257,7 @@ bool WorkletsCodec::writeReference(RuntimeContext& context,
       }
     }
   }
+  recordEncodedRef(reference->slot(), reference->generation());
   return writer.writeHandleRef(reference->slot(), reference->generation(),
                                static_cast<uint8_t>(reference->serializableKind()));
 }
@@ -414,6 +436,7 @@ bool WorkletsCodec::writeObject(RuntimeContext& context,
       return false;
     }
     // The wire carries a reference to the function's payload, never the function.
+    recordEncodedRef(serializable->handleSlot(), serializable->handleGeneration());
     return writer.writeHandleRef(serializable->handleSlot(),
                                  serializable->handleGeneration(),
                                  static_cast<uint8_t>(SerializableKind::RemoteFunction));

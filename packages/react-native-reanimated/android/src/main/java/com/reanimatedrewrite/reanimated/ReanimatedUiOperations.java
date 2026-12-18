@@ -118,6 +118,8 @@ public final class ReanimatedUiOperations {
     }
   }
 
+  private static native void nativeDispatchScrollEvent(int viewTag, double x, double y);
+
   /** Scrolls a scrollable view to {@code x}/{@code y}. */
   public static boolean scrollTo(int viewTag, double x, double y, boolean animated) {
     final UIManager uiManager = uiManager();
@@ -125,11 +127,30 @@ public final class ReanimatedUiOperations {
       return false;
     }
     try {
-      WritableArray args = Arguments.createArray();
-      args.pushDouble(x);
-      args.pushDouble(y);
-      args.pushBoolean(animated);
-      uiManager.dispatchCommand(viewTag, "scrollTo", args);
+      boolean scrolled = false;
+      if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        try {
+          android.view.View view = uiManager.resolveView(viewTag);
+          if (view != null) {
+            int px = Math.round(com.facebook.react.uimanager.PixelUtil.toPixelFromDIP(x));
+            int py = Math.round(com.facebook.react.uimanager.PixelUtil.toPixelFromDIP(y));
+            view.scrollTo(px, py);
+            scrolled = true;
+          }
+        } catch (RuntimeException ignored) {
+          // Fall back to dispatchCommand below.
+        }
+      }
+      if (!scrolled) {
+        WritableArray args = Arguments.createArray();
+        args.pushDouble(x);
+        args.pushDouble(y);
+        args.pushBoolean(animated);
+        uiManager.dispatchCommand(viewTag, "scrollTo", args);
+      }
+      if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        nativeDispatchScrollEvent(viewTag, x, y);
+      }
       return true;
     } catch (RuntimeException error) {
       return false;

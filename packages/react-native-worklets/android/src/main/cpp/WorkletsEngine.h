@@ -153,6 +153,8 @@ class WorkletsEngine final : public CodecHost,
   std::shared_ptr<NativeSerializable> mintCustom(RuntimeContext& context,
                                                  const facebook::jsi::Value& data,
                                                  uint32_t typeId);
+  void registerCustomUnpacker(uint32_t typeId,
+                              std::shared_ptr<NativeSerializable> unpackWorklet);
   std::shared_ptr<NativeSerializable> mintOpaque(RuntimeContext& context,
                                                  const facebook::jsi::Object& object);
   std::shared_ptr<NativeSerializable> mintRemoteFunction(RuntimeContext& context,
@@ -338,6 +340,10 @@ class WorkletsEngine final : public CodecHost,
   bool staticFlags_[kStaticFlagCount]{false, true, true};
   bool dynamicExampleFlag_{false};
   bool slowAnimations_{false};
+
+  // Custom serializable unpackers registered via registerCustomSerializable.
+  std::mutex customUnpackersMu_;
+  std::unordered_map<uint32_t, std::shared_ptr<NativeSerializable>> customUnpackers_;
 
   // Unpacker sources handed over by the JS layer (Bundle Mode / non-bundle).
   std::mutex unpackersMu_;

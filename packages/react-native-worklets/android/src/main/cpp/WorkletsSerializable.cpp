@@ -106,6 +106,28 @@ uint64_t SynchronizableSlot::reads() const RW_EXCLUDES(mu_) {
 
 // --- NativeSerializable -----------------------------------------------------
 
+NativeSerializable::~NativeSerializable() {
+  if (!childRefs_.empty() && childTable_ != nullptr && !childTableOwner_.expired()) {
+    for (const auto& [slot, generation] : childRefs_) {
+      childTable_->releaseRef(slot, generation);
+    }
+  }
+}
+
+void NativeSerializable::adoptChildRefs(std::weak_ptr<void> owner,
+                                        SerializableTable* table,
+                                        std::vector<std::pair<uint32_t, uint32_t>> refs) {
+  if (refs.empty() || table == nullptr || owner.expired()) {
+    return;
+  }
+  for (const auto& [slot, generation] : refs) {
+    table->retainRef(slot, generation);
+  }
+  childTableOwner_ = std::move(owner);
+  childTable_ = table;
+  childRefs_ = std::move(refs);
+}
+
 size_t NativeSerializable::retainedBytes() const noexcept {
   size_t bytes = sizeof(NativeSerializable);
   bytes += code_.capacity();
