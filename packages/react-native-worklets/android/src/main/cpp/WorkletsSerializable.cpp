@@ -216,7 +216,7 @@ bool RemoteFunctionTable::add(uint32_t runtimeId,
     nextId_ = 1;
   }
   Entry entry;
-  entry.object.emplace(std::move(object));
+  entry.object = std::make_shared<facebook::jsi::WeakObject>(std::move(object));
   entry.info.runtimeId = runtimeId;
   entry.info.name = std::move(name);
   entry.live = true;
@@ -235,12 +235,12 @@ bool RemoteFunctionTable::info(uint32_t id, Info& out) const RW_EXCLUDES(mu_) {
   return true;
 }
 
-std::optional<facebook::jsi::WeakObject> RemoteFunctionTable::object(uint32_t id) const
+std::shared_ptr<facebook::jsi::WeakObject> RemoteFunctionTable::object(uint32_t id) const
     RW_EXCLUDES(mu_) {
   reanimated_core::ScopedLock guard(mu_);
   const auto found = entries_.find(id);
   if (found == entries_.end() || !found->second.live) {
-    return std::nullopt;
+    return nullptr;
   }
   return found->second.object;
 }

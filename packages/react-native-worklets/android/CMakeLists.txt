@@ -11,7 +11,8 @@ find_package(fbjni REQUIRED CONFIG)
 find_package(hermes-engine CONFIG)
 
 # The unified core (state machines, frame codec, worklet registry, shareables).
-add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../core" reanimated_core_build)
+get_filename_component(_REAL_ANDROID_DIR "${CMAKE_CURRENT_SOURCE_DIR}" REALPATH)
+add_subdirectory("${_REAL_ANDROID_DIR}/../../core" reanimated_core_build)
 
 add_library(rnworklets SHARED
   src/main/cpp/WorkletsCommon.cpp

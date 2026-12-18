@@ -1,0 +1,20 @@
+# ninja log v5
+1	399	1797608215801344527	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Runtime/RunLoop.cpp.o	b8c42a71eae0a81
+1	481	1797608215883815735	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Runtime/HandleTable.cpp.o	482257d4e900af80
+2	526	1797608215929690027	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Frame/WorkletRegistry.cpp.o	d918eb2acf16c39c
+1	534	1797608215938689568	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Runtime/ReleaseQueue.cpp.o	eb8d6baa8d5680f
+1	562	1797608215964934693	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Frame/Frame.cpp.o	1af3141325474a3
+1	567	1797608215972114235	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Frame/FrameStore.cpp.o	22d504c83824464
+0	569	1797608215971674943	CMakeFiles/rnreanimated.dir/src/main/cpp/ReanimatedPlatform.cpp.o	2f8388acec87d623
+2	569	1797608215974842443	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/LayoutAnimationManager.cpp.o	bfe08f14100a335c
+1	575	1797608215981072568	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Runtime/BundleModeLoader.cpp.o	3e962e9b420ab019
+0	585	1797608215992059443	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/UnifiedCore.cpp.o	b300fdffea1cbd3a
+2	598	1797608216003625985	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Frame/ShareableCell.cpp.o	93738e58504c412
+2	643	1797608216047439235	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/CssEngine.cpp.o	8d07575975e4064e
+2	653	1797608216059378318	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/ReanimatedEngine.cpp.o	1e8f2e7527506a6a
+2	677	1797608216082083652	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/MapperRegistry.cpp.o	450aaf5861a8ff3a
+2	689	1797608216092712152	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/ViewOverlayStore.cpp.o	2501e1c74951c907
+689	739	1797608216148382000	reanimated_core_build/libreanimated_core.a	6ed31cfd2c0ce127
+0	739	1797608216144477027	CMakeFiles/rnreanimated.dir/src/main/cpp/ReanimatedJni.cpp.o	eceda3243220637c
+0	998	1797608216394658235	CMakeFiles/rnreanimated.dir/src/main/cpp/ReanimatedProxy.cpp.o	3fe77ba423dcd0ae
+998	1074	1797608216478052152	../../../../build/intermediates/cxx/Debug/20e3s2v6/obj/x86_64/librnreanimated.so	b73363ef8a6c65d4

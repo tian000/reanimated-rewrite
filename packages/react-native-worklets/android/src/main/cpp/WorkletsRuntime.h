@@ -178,7 +178,7 @@ class UiRuntimeHost final : public reanimated_core::FrameRequester {
   bool armChoreographerFrame();
   bool runFrameCallbacks();
   void runDueWork();
-  static void choreographerCallback(int64_t frameTimeNanos, void* data);
+  static void choreographerCallback(long frameTimeNanos, void* data);
 
   std::unique_ptr<facebook::jsi::Runtime> runtime_;
   std::unique_ptr<reanimated_core::GuardedRuntime> guarded_;

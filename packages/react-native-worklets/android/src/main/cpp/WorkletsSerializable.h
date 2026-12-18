@@ -315,14 +315,14 @@ class RemoteFunctionTable {
   bool info(uint32_t id, Info& out) const RW_EXCLUDES(mu_);
 
   // The weak object; only dereferenced on the owning runtime's thread.
-  std::optional<facebook::jsi::WeakObject> object(uint32_t id) const RW_EXCLUDES(mu_);
+  std::shared_ptr<facebook::jsi::WeakObject> object(uint32_t id) const RW_EXCLUDES(mu_);
 
   void clear() RW_EXCLUDES(mu_);
   [[nodiscard]] uint32_t liveCount() const RW_EXCLUDES(mu_);
 
  private:
   struct Entry {
-    std::optional<facebook::jsi::WeakObject> object;
+    std::shared_ptr<facebook::jsi::WeakObject> object;
     Info info;
     bool live{false};
   };

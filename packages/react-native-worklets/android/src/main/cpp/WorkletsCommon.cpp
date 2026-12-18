@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <pthread.h>
+#include <sys/prctl.h>
 
 #include "reanimated_core/Assert.h"
 #include "reanimated_core/ThreadSafety.h"
@@ -109,10 +110,12 @@ JNIEnv* JavaBridge::env() {
   jint result = vm_->GetEnv(&raw, JNI_VERSION_1_6);
   if (result == JNI_EDETACHED) {
     // Daemon attach: a worker thread never keeps the VM alive on its own.
-    result = vm_->AttachCurrentThreadAsDaemon(&raw, nullptr);
+    JNIEnv* attached = nullptr;
+    result = vm_->AttachCurrentThreadAsDaemon(&attached, nullptr);
     if (result != JNI_OK) {
       return nullptr;
     }
+    raw = attached;
   } else if (result != JNI_OK) {
     return nullptr;
   }
@@ -160,7 +163,7 @@ bool JavaBridge::postToJsQueue(uint64_t engineHandle) {
 
 std::string currentThreadName() {
   char buffer[kMaxThreadNameBytes] = {};
-  if (pthread_getname_np(pthread_self(), buffer, sizeof(buffer)) != 0) {
+  if (::prctl(PR_GET_NAME, buffer, 0, 0, 0) != 0) {
     return std::string("<unknown-thread>");
   }
   buffer[kMaxThreadNameBytes - 1] = '\0';

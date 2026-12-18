@@ -365,8 +365,8 @@ std::vector<jsi::PropNameID> ReanimatedProxy::getPropertyNames(jsi::Runtime& run
 jsi::Value ReanimatedProxy::dispatch(jsi::Runtime& runtime, const std::string& name,
                                     const jsi::Value* args, size_t count) {
   reanimated_core::assertNoCoreLockHeldForJsi();
-  const auto argument = [args, count](size_t index) {
-    return index < count ? args[index] : jsi::Value::undefined();
+  const auto argument = [&runtime, args, count](size_t index) {
+    return index < count ? jsi::Value(runtime, args[index]) : jsi::Value::undefined();
   };
   const auto numberAt = [&argument](size_t index) {
     const jsi::Value value = argument(index);

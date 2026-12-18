@@ -1,0 +1,56 @@
+{
+  "buildFiles": [
+    "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/ReactAndroid/ReactAndroidConfig.cmake",
+    "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/ReactAndroid/ReactAndroidConfigVersion.cmake",
+    "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/fbjni/fbjniConfig.cmake",
+    "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/fbjni/fbjniConfigVersion.cmake",
+    "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/hermes-engine/hermes-engineConfig.cmake",
+    "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/hermes-engine/hermes-engineConfigVersion.cmake",
+    "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/CMakeLists.txt",
+    "/Users/nudom/playground/reanimated-rewrite/packages/core/CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "/Users/nudom/Library/Android/sdk/cmake/3.22.1/bin/ninja",
+      "-C",
+      "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/armeabi-v7a",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "/Users/nudom/Library/Android/sdk/cmake/3.22.1/bin/ninja",
+    "-C",
+    "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/armeabi-v7a",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "reanimated_core::@2893f17d5b0412537ce3": {
+      "toolchain": "toolchain",
+      "abi": "armeabi-v7a",
+      "artifactName": "reanimated_core",
+      "output": "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/armeabi-v7a/reanimated_core_build/libreanimated_core.a"
+    },
+    "rnreanimated::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "armeabi-v7a",
+      "artifactName": "rnreanimated",
+      "output": "/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/build/intermediates/cxx/Debug/20e3s2v6/obj/armeabi-v7a/librnreanimated.so",
+      "runtimeFiles": [
+        "/Users/nudom/.gradle/caches/9.4.1/transforms/73ec3f6a28ea02ef884b8a9b5a346e8c/transformed/react-android-0.88.1-debug/prefab/modules/jsi/libs/android.armeabi-v7a/libjsi.so",
+        "/Users/nudom/.gradle/caches/9.4.1/transforms/73ec3f6a28ea02ef884b8a9b5a346e8c/transformed/react-android-0.88.1-debug/prefab/modules/reactnative/libs/android.armeabi-v7a/libreactnative.so",
+        "/Users/nudom/.gradle/caches/9.4.1/transforms/d9cd681e73f552020dc6884beb2fdec5/transformed/fbjni-0.7.0/prefab/modules/fbjni/libs/android.armeabi-v7a/libfbjni.so",
+        "/Users/nudom/.gradle/caches/9.4.1/transforms/8f3f5af116c21d0e5a408aba63fc47c2/transformed/hermes-android-260318099.0.5-debug/prefab/modules/hermesvm/libs/android.armeabi-v7a/libhermesvm.so"
+      ]
+    }
+  },
+  "toolchains": {
+    "toolchain": {
+      "cCompilerExecutable": "/Users/nudom/Library/Android/sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang.lld",
+      "cppCompilerExecutable": "/Users/nudom/Library/Android/sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/darwin-x86_64/bin/clang++.lld"
+    }
+  },
+  "cFileExtensions": [],
+  "cppFileExtensions": [
+    "cpp"
+  ]
+}

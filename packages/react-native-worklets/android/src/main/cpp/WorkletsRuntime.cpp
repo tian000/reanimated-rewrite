@@ -206,7 +206,7 @@ bool UiRuntimeHost::armChoreographerFrame() {
   return true;
 }
 
-void UiRuntimeHost::choreographerCallback(int64_t frameTimeNanos, void* data) {
+void UiRuntimeHost::choreographerCallback(long frameTimeNanos, void* data) {
   (void)frameTimeNanos;
   auto* host = static_cast<UiRuntimeHost*>(data);
   if (host == nullptr) {

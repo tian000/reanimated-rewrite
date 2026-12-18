@@ -496,7 +496,7 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintRemoteFunction(
   jsi::Runtime& runtime = *context.runtime;
   uint32_t remoteId = 0;
   // A weak object only (P4): native never keeps a JS closure alive.
-  if (!remoteFunctions_.add(context.runtimeId, jsi::WeakObject(function), name, remoteId)) {
+  if (!remoteFunctions_.add(context.runtimeId, jsi::WeakObject(runtime, function), name, remoteId)) {
     refusals_.fetch_add(1, std::memory_order_acq_rel);
     return nullptr;
   }
@@ -532,7 +532,7 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintOpaque(RuntimeContext& c
   if (payload == nullptr) {
     return nullptr;
   }
-  payload->setOpaque(context.runtimeId, jsi::WeakObject(object));
+  payload->setOpaque(context.runtimeId, jsi::WeakObject(*context.runtime, object));
   return payload;
 }
 
@@ -625,7 +625,7 @@ jsi::Function WorkletsEngine::compiledWorklet(RuntimeContext& context,
   RW_ASSERT(hash != 0);
   const auto found = context.workletFunctions.find(hash);
   if (found != context.workletFunctions.end()) {
-    return jsi::Function(runtime, found->second);
+    return found->second.getFunction(runtime);
   }
   // Eager prepare, then evaluate the prepared module: never a per-worklet
   // evaluateJavaScript (P7, gate desktop/eager-prepared-fallback).
@@ -645,9 +645,10 @@ jsi::Function WorkletsEngine::compiledWorklet(RuntimeContext& context,
     context.workletFunctions.clear();
   }
   jsi::Object functionObject = evaluated.getObject(runtime);
-  context.workletFunctions.emplace(hash, functionObject);
+  auto [inserted, ok] = context.workletFunctions.emplace(hash, std::move(functionObject));
+  (void)ok;
   context.workletCompiles += 1;
-  return functionObject.getFunction(runtime);
+  return inserted->second.getFunction(runtime);
 }
 
 jsi::Value WorkletsEngine::invokeWorklet(RuntimeContext& context,
@@ -724,8 +725,11 @@ jsi::Value WorkletsEngine::materializeOpaque(
     return jsi::Value::undefined();
   }
   try {
-    jsi::Object object = weak->lock(runtime);
-    return jsi::Value(std::move(object));
+    jsi::Value locked = weak->lock(runtime);
+    if (!locked.isObject()) {
+      return jsi::Value::undefined();
+    }
+    return locked;
   } catch (const jsi::JSError&) {
     return jsi::Value::undefined();
   }
@@ -834,7 +838,7 @@ jsi::Value WorkletsEngine::materializeShareable(
     }
     bool decoded = false;
     jsi::Value value = engine->codec_.decode(*context, *snapshot, decoded);
-    return decoded ? value : jsi::Value::undefined();
+    return decoded ? std::move(value) : jsi::Value::undefined();
   };
   object.setProperty(
       runtime, "getSync",
@@ -859,7 +863,7 @@ jsi::Value WorkletsEngine::materializeShareable(
     if (context == nullptr || context->runtime != &rt) {
       return;
     }
-    jsi::Value next = value;
+    jsi::Value next(rt, value);
     if (next.isObject() && next.getObject(rt).isFunction(rt)) {
       // The published API also accepts an updater: apply it to the current value.
       jsi::Value current;
@@ -954,7 +958,7 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
     }
     bool decoded = false;
     jsi::Value value = engine->codec_.decode(*context, *frame, decoded);
-    return decoded ? value : jsi::Value::undefined();
+    return decoded ? std::move(value) : jsi::Value::undefined();
   };
 
   object.setProperty(
@@ -980,7 +984,7 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
     if (context == nullptr || context->runtime != &rt) {
       return;
     }
-    jsi::Value next = value;
+    jsi::Value next(rt, value);
     if (next.isObject() && next.getObject(rt).isFunction(rt)) {
       jsi::Value current;
       if (const std::shared_ptr<const reanimated_core::Frame> frame = slot->read()) {
@@ -1133,16 +1137,16 @@ jsi::Value WorkletsEngine::callSerializable(
       return invokeWorklet(context, *callee, values.data(), values.size());
     case SerializableKind::RemoteFunction: {
       if (callee->remoteRuntimeId() == context.runtimeId) {
-        const std::optional<jsi::WeakObject> weak = remoteFunctions_.object(callee->remoteId());
-        if (!weak.has_value()) {
+        const std::shared_ptr<jsi::WeakObject> weak = remoteFunctions_.object(callee->remoteId());
+        if (weak == nullptr) {
           throw jsi::JSError(runtime, "this remote function was released");
         }
-        const jsi::Object object = weak->lock(runtime);
-        if (!object.isFunction(runtime)) {
+        jsi::Value locked = weak->lock(runtime);
+        if (!locked.isObject() || !locked.getObject(runtime).isFunction(runtime)) {
           throw jsi::JSError(runtime, "the remote function is no longer callable");
         }
-        return object.getFunction(runtime).callWithThis(runtime, jsi::Value::undefined(),
-                                                        values.data(), values.size());
+        return locked.getObject(runtime).getFunction(runtime).call(
+            runtime, static_cast<const jsi::Value*>(values.data()), values.size());
       }
       dispatchRemoteCall(callee->remoteRuntimeId(), callee->remoteId(), argumentsFrame);
       return jsi::Value::undefined();
@@ -1211,7 +1215,8 @@ bool WorkletsEngine::scheduleOnUI(RuntimeContext& caller,
     for (size_t index = 0; index < count; ++index) {
       values.push_back(argumentArray.getValueAtIndex(rt, index));
     }
-    (void)first.getObject(rt).getFunction(rt).call(rt, values.data(), values.size());
+    (void)first.getObject(rt).getFunction(rt).call(
+        rt, static_cast<const jsi::Value*>(values.data()), values.size());
   });
   if (posted) {
     scheduledJobs_.fetch_add(1, std::memory_order_acq_rel);
@@ -1339,8 +1344,8 @@ void WorkletsEngine::runRnJob(RnJob& job) {
   std::string error;
   try {
     if (job.kind == RnJobKind::CallRemote) {
-      const std::optional<jsi::WeakObject> weak = remoteFunctions_.object(job.remoteId);
-      if (!weak.has_value()) {
+      const std::shared_ptr<jsi::WeakObject> weak = remoteFunctions_.object(job.remoteId);
+      if (weak == nullptr) {
         error = "this remote function was released";
       } else {
         bool decoded = true;
@@ -1355,12 +1360,12 @@ void WorkletsEngine::runRnJob(RnJob& job) {
           for (size_t index = 0; index < count; ++index) {
             values.push_back(array.getValueAtIndex(runtime, index));
           }
-          const jsi::Object object = weak->lock(runtime);
-          if (!object.isFunction(runtime)) {
+          jsi::Value locked = weak->lock(runtime);
+          if (!locked.isObject() || !locked.getObject(runtime).isFunction(runtime)) {
             error = "the remote function is no longer callable";
           } else {
-            result = object.getFunction(runtime).callWithThis(
-                runtime, jsi::Value::undefined(), values.data(), values.size());
+            result = locked.getObject(runtime).getFunction(runtime).call(
+                runtime, static_cast<const jsi::Value*>(values.data()), values.size());
           }
         }
       }
@@ -1555,8 +1560,8 @@ void WorkletsEngine::dispatchRemoteCall(uint32_t ownerRuntimeId,
     if (context == nullptr || context->runtime != &runtime) {
       return;
     }
-    const std::optional<jsi::WeakObject> weak = self->remoteFunctions_.object(remoteId);
-    if (!weak.has_value()) {
+    const std::shared_ptr<jsi::WeakObject> weak = self->remoteFunctions_.object(remoteId);
+    if (weak == nullptr) {
       self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
       return;
     }
@@ -1573,13 +1578,13 @@ void WorkletsEngine::dispatchRemoteCall(uint32_t ownerRuntimeId,
     for (size_t index = 0; index < count; ++index) {
       values.push_back(array.getValueAtIndex(runtime, index));
     }
-    const jsi::Object object = weak->lock(runtime);
-    if (!object.isFunction(runtime)) {
+    jsi::Value locked = weak->lock(runtime);
+    if (!locked.isObject() || !locked.getObject(runtime).isFunction(runtime)) {
       self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
       return;
     }
-    (void)object.getFunction(runtime).callWithThis(
-        runtime, jsi::Value::undefined(), values.data(), values.size());
+    (void)locked.getObject(runtime).getFunction(runtime).call(
+        runtime, static_cast<const jsi::Value*>(values.data()), values.size());
   });
   if (!posted) {
     refusals_.fetch_add(1, std::memory_order_acq_rel);

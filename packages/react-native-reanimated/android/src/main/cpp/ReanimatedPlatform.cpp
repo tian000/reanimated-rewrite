@@ -79,10 +79,12 @@ JNIEnv* JavaBridge::env() {
   void* raw = nullptr;
   jint result = vm_->GetEnv(&raw, JNI_VERSION_1_6);
   if (result == JNI_EDETACHED) {
-    result = vm_->AttachCurrentThreadAsDaemon(&raw, nullptr);
+    JNIEnv* attached = nullptr;
+    result = vm_->AttachCurrentThreadAsDaemon(&attached, nullptr);
     if (result != JNI_OK) {
       return nullptr;
     }
+    raw = attached;
   } else if (result != JNI_OK) {
     return nullptr;
   }

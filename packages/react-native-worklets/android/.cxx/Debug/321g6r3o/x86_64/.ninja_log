@@ -1,0 +1,24 @@
+# ninja log v5
+2	519	1797608440863584402	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Runtime/RunLoop.cpp.o	b8c42a71eae0a81
+2	597	1797608440941206360	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Frame/WorkletRegistry.cpp.o	d918eb2acf16c39c
+0	611	1797608440954165068	CMakeFiles/rnworklets.dir/src/main/cpp/WorkletsCommon.cpp.o	7255f937e205439b
+2	617	1797608440962724985	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Frame/Frame.cpp.o	1af3141325474a3
+2	618	1797608440960896235	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Frame/FrameStore.cpp.o	22d504c83824464
+2	668	1797608441013386860	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Runtime/ReleaseQueue.cpp.o	eb8d6baa8d5680f
+3	706	1797608441051311027	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/LayoutAnimationManager.cpp.o	bfe08f14100a335c
+2	709	1797608441055030193	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Runtime/BundleModeLoader.cpp.o	3e962e9b420ab019
+3	710	1797608441056260943	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/ReanimatedEngine.cpp.o	1e8f2e7527506a6a
+1	719	1797608441065386277	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/UnifiedCore.cpp.o	b300fdffea1cbd3a
+1	723	1797608441068852443	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Runtime/HandleTable.cpp.o	482257d4e900af80
+2	733	1797608441078475443	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Frame/ShareableCell.cpp.o	93738e58504c412
+3	747	1797608441090458068	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/CssEngine.cpp.o	8d07575975e4064e
+3	816	1797608441158956276	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/MapperRegistry.cpp.o	450aaf5861a8ff3a
+0	880	1797608441221540860	CMakeFiles/rnworklets.dir/src/main/cpp/WorkletsCodec.cpp.o	90e9816a58ff6808
+0	926	1797608441270650860	CMakeFiles/rnworklets.dir/src/main/cpp/WorkletsSerializable.cpp.o	aca4449b3038fa1d
+1	959	1797608441304755402	CMakeFiles/rnworklets.dir/src/main/cpp/WorkletsJni.cpp.o	da35c8e132d42198
+520	1015	1797608441358092610	reanimated_core_build/CMakeFiles/reanimated_core.dir/src/Reanimated/ViewOverlayStore.cpp.o	2501e1c74951c907
+1	1051	1797608441394783235	CMakeFiles/rnworklets.dir/src/main/cpp/WorkletsProxy.cpp.o	6ea6b89b00d5d52b
+1015	1085	1797608441435083000	reanimated_core_build/libreanimated_core.a	6ed31cfd2c0ce127
+0	1110	1797608441452338235	CMakeFiles/rnworklets.dir/src/main/cpp/WorkletsRuntime.cpp.o	67b275d373356c12
+1	1701	1797608442031513777	CMakeFiles/rnworklets.dir/src/main/cpp/WorkletsEngine.cpp.o	78a48c6949b45347
+1702	1782	1797608442121941776	../../../../build/intermediates/cxx/Debug/321g6r3o/obj/x86_64/librnworklets.so	a990e287c4b12036

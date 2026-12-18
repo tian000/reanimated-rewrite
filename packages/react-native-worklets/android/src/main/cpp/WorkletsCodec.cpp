@@ -53,7 +53,7 @@ uint64_t identityOf(jsi::Runtime& runtime, const jsi::Object& object) {
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buffer.data(runtime)));
   }
   if (object.isTypedArray(runtime)) {
-    const jsi::TypedArray typed = object.asTypedArray(runtime);
+    jsi::TypedArray typed = object.asTypedArray(runtime);
     const jsi::ArrayBuffer buffer = typed.buffer(runtime);
     return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buffer.data(runtime))) +
            static_cast<uint64_t>(typed.byteOffset(runtime));
@@ -263,9 +263,10 @@ bool WorkletsCodec::writeTypedArray(RuntimeContext& context,
   if (!reanimated_core::typedArrayKindFromName(name, kind)) {
     return false;
   }
-  const jsi::ArrayBuffer buffer = typed.buffer(runtime);
-  const size_t offset = typed.byteOffset(runtime);
-  const size_t byteLength = typed.byteLength(runtime);
+  jsi::TypedArray mutableTyped = object.asTypedArray(runtime);
+  const jsi::ArrayBuffer buffer = mutableTyped.buffer(runtime);
+  const size_t offset = mutableTyped.byteOffset(runtime);
+  const size_t byteLength = mutableTyped.byteLength(runtime);
   const uint8_t* base = buffer.data(runtime);
   if (byteLength != 0 && base == nullptr) {
     return false;

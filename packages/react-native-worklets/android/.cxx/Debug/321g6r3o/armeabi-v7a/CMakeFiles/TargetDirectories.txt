@@ -1,0 +1,6 @@
+/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/armeabi-v7a/CMakeFiles/rnworklets.dir
+/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/armeabi-v7a/CMakeFiles/edit_cache.dir
+/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/armeabi-v7a/CMakeFiles/rebuild_cache.dir
+/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/armeabi-v7a/reanimated_core_build/CMakeFiles/reanimated_core.dir
+/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/armeabi-v7a/reanimated_core_build/CMakeFiles/edit_cache.dir
+/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/armeabi-v7a/reanimated_core_build/CMakeFiles/rebuild_cache.dir

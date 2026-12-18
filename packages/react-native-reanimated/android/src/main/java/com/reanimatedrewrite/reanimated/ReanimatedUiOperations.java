@@ -67,38 +67,48 @@ public final class ReanimatedUiOperations {
       // Fabric delivers four dimensions. The measurement is queued to the UI thread
       // (where the UIBlock runs) while the *calling* thread waits, so the UI thread is
       // never the one blocking on the rendezvous.
-      final double[] delivered = new double[] {0, 0, 0, 0};
+      final double[] delivered = new double[] {0, 0, 0, 0, 0, 0};
       final java.util.concurrent.atomic.AtomicBoolean answered =
           new java.util.concurrent.atomic.AtomicBoolean(false);
       final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
-      context.runOnUiQueueThread(
+      Runnable measureTask =
           () -> {
             try {
-              uiManager.measure(
-                  viewTag,
-                  (width, height, pageX, pageY) -> {
-                    delivered[0] = width;
-                    delivered[1] = height;
-                    delivered[2] = pageX;
-                    delivered[3] = pageY;
-                    answered.set(true);
-                    latch.countDown();
-                  });
+              android.view.View view = uiManager.resolveView(viewTag);
+              if (view != null) {
+                int[] loc = new int[2];
+                view.getLocationOnScreen(loc);
+                delivered[0] = com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getX());
+                delivered[1] = com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getY());
+                delivered[2] = com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getWidth());
+                delivered[3] = com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getHeight());
+                delivered[4] = com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(loc[0]);
+                delivered[5] = com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(loc[1]);
+                answered.set(true);
+              }
             } catch (RuntimeException error) {
+              // View not found or detached.
+            } finally {
               latch.countDown();
             }
-          });
-      if (!latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS) || !answered.get()) {
+          };
+      if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        measureTask.run();
+      } else {
+        context.runOnUiQueueThread(measureTask);
+        if (!latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+          return false;
+        }
+      }
+      if (!answered.get()) {
         return false;
       }
-      // Fabric reports the frame; x/y are the view's own origin, which the callback
-      // does not carry, so the frame is reported as the layout rect.
-      out[0] = 0.0;
-      out[1] = 0.0;
-      out[2] = delivered[0];
-      out[3] = delivered[1];
-      out[4] = delivered[2];
-      out[5] = delivered[3];
+      out[0] = delivered[0];
+      out[1] = delivered[1];
+      out[2] = delivered[2];
+      out[3] = delivered[3];
+      out[4] = delivered[4];
+      out[5] = delivered[5];
       return true;
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();

@@ -79,22 +79,23 @@ const std::vector<const char*> kMethodNames = {
 
 namespace {
 
-jsi::Value argAt(const jsi::Value* args, size_t count, size_t index) {
-  return index < count ? args[index] : jsi::Value::undefined();
+jsi::Value argAt(jsi::Runtime& runtime, const jsi::Value* args, size_t count, size_t index) {
+  return index < count ? jsi::Value(runtime, args[index]) : jsi::Value::undefined();
 }
 
 double numberArg(const jsi::Value* args, size_t count, size_t index) {
-  const jsi::Value value = argAt(args, count, index);
-  return value.isNumber() ? value.getNumber() : 0.0;
+  if (index >= count || !args[index].isNumber()) {
+    return 0.0;
+  }
+  return args[index].getNumber();
 }
 
 bool boolArg(const jsi::Value* args, size_t count, size_t index) {
-  const jsi::Value value = argAt(args, count, index);
-  return value.isBool() && value.getBool();
+  return index < count && args[index].isBool() && args[index].getBool();
 }
 
 std::string stringArg(jsi::Runtime& runtime, const jsi::Value* args, size_t count, size_t index) {
-  const jsi::Value value = argAt(args, count, index);
+  const jsi::Value value = argAt(runtime, args, count, index);
   if (!value.isString()) {
     return std::string();
   }
@@ -250,27 +251,27 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
     return referenceOf(engine, context, engine->mintValueFrame(context, WorkletsCodec::encodeNull()));
   }
   if (name == "createSerializableBigInt") {
-    return referenceOf(engine, context, engine->serializableForBigInt(context, argAt(args, count, 0)));
+    return referenceOf(engine, context, engine->serializableForBigInt(context, argAt(runtime, args, count, 0)));
   }
   if (name == "createSerializableObject" || name == "createSerializableArray" ||
       name == "createSerializableArrayBuffer" || name == "createSerializableTurboModuleLike" ||
       name == "createSerializableLEGACY") {
-    return encodeAsReference(engine, context, argAt(args, count, 0));
+    return encodeAsReference(engine, context, argAt(runtime, args, count, 0));
   }
   if (name == "createSerializableHostObject") {
-    const jsi::Value value = argAt(args, count, 0);
+    const jsi::Value value = argAt(runtime, args, count, 0);
     if (!value.isObject()) {
       return jsi::Value::undefined();
     }
     return referenceOf(engine, context, engine->mintOpaque(context, value.getObject(runtime)));
   }
   if (name == "createSerializableError") {
-    jsi::Value builtinArgs[1] = {argAt(args, count, 1)};
+    jsi::Value builtinArgs[1] = {argAt(runtime, args, count, 1)};
     const jsi::Value builtin = constructGlobal(runtime, "Error", builtinArgs, 1);
     if (builtin.isObject()) {
       jsi::Object error = builtin.getObject(runtime);
-      error.setProperty(runtime, "name", argAt(args, count, 0));
-      const jsi::Value stack = argAt(args, count, 2);
+      error.setProperty(runtime, "name", argAt(runtime, args, count, 0));
+      const jsi::Value stack = argAt(runtime, args, count, 2);
       if (stack.isString()) {
         error.setProperty(runtime, "stack", stack);
       }
@@ -279,20 +280,21 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
     return jsi::Value::undefined();
   }
   if (name == "createSerializableRegExp") {
-    jsi::Value builtinArgs[2] = {argAt(args, count, 0), argAt(args, count, 1)};
+    jsi::Value builtinArgs[2] = {argAt(runtime, args, count, 0), argAt(runtime, args, count, 1)};
     return buildAndEncode(engine, context, "RegExp", builtinArgs, 2);
   }
   if (name == "createSerializableArrayBufferView") {
     const std::string typeName = stringArg(runtime, args, count, 0);
-    const jsi::Value buffer = argAt(args, count, 1);
+    jsi::Value buffer = argAt(runtime, args, count, 1);
     if (typeName.empty() || !buffer.isObject()) {
       return jsi::Value::undefined();
     }
-    jsi::Value builtinArgs[3] = {buffer, argAt(args, count, 2), argAt(args, count, 3)};
+    jsi::Value builtinArgs[3] = {
+        std::move(buffer), argAt(runtime, args, count, 2), argAt(runtime, args, count, 3)};
     return buildAndEncode(engine, context, typeName.c_str(), builtinArgs, 3);
   }
   if (name == "createSerializableNonWorkletFunction") {
-    const jsi::Value value = argAt(args, count, 0);
+    const jsi::Value value = argAt(runtime, args, count, 0);
     if (!value.isObject() || !value.getObject(runtime).isFunction(runtime)) {
       return jsi::Value::undefined();
     }
@@ -302,7 +304,7 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
                                                        functionName));
   }
   if (name == "createSerializableWorklet") {
-    const jsi::Value value = argAt(args, count, 0);
+    const jsi::Value value = argAt(runtime, args, count, 0);
     if (!value.isObject()) {
       return jsi::Value::undefined();
     }
@@ -360,7 +362,7 @@ jsi::Value dispatchMemory(const EnginePtr& engine, RuntimeContext& context, cons
   if (name == "loadUnpackersWithBytecode") {
     size_t bytes[6] = {0, 0, 0, 0, 0, 0};
     for (uint32_t index = 0; index < 6; ++index) {
-      const jsi::Value value = argAt(args, count, index);
+      const jsi::Value value = argAt(runtime, args, count, index);
       if (value.isObject() && value.getObject(runtime).isArrayBuffer(runtime)) {
         bytes[index] = value.getObject(runtime).getArrayBuffer(runtime).size(runtime);
       }
@@ -385,7 +387,7 @@ jsi::Value dispatchMemory(const EnginePtr& engine, RuntimeContext& context, cons
   }
   if (name == "makeWeakSerializableRef") {
     const std::shared_ptr<NativeSerializable> payload =
-        engine->resolveReference(context, argAt(args, count, 0));
+        engine->resolveReference(context, argAt(runtime, args, count, 0));
     if (payload == nullptr || !payload->hasHandle()) {
       return jsi::Value::undefined();
     }
@@ -394,7 +396,7 @@ jsi::Value dispatchMemory(const EnginePtr& engine, RuntimeContext& context, cons
     return jsi::Value(jsi::Object::createFromHostObject(runtime, std::move(marker)));
   }
   if (name == "derefWeakSerializableRef") {
-    const jsi::Value marker = argAt(args, count, 0);
+    const jsi::Value marker = argAt(runtime, args, count, 0);
     if (!marker.isObject() || !marker.getObject(runtime).isHostObject(runtime)) {
       return jsi::Value::undefined();
     }
@@ -409,7 +411,7 @@ jsi::Value dispatchMemory(const EnginePtr& engine, RuntimeContext& context, cons
   }
   if (name == "createCustomSerializable") {
     return referenceOf(engine, context,
-                       engine->mintCustom(context, argAt(args, count, 0),
+                       engine->mintCustom(context, argAt(runtime, args, count, 0),
                                           static_cast<uint32_t>(numberArg(args, count, 1))));
   }
   if (name == "registerCustomSerializable") {
@@ -424,8 +426,8 @@ jsi::Value dispatchMemory(const EnginePtr& engine, RuntimeContext& context, cons
     // guest object (with its accessors), not a bare reference.
     return engine->materializeSerializable(
         context, engine->mintShareable(context, static_cast<uint32_t>(numberArg(args, count, 0)),
-                                       argAt(args, count, 1), boolArg(args, count, 2),
-                                       argAt(args, count, 3), argAt(args, count, 4)));
+                                       argAt(runtime, args, count, 1), boolArg(args, count, 2),
+                                       argAt(runtime, args, count, 3), argAt(runtime, args, count, 4)));
   }
   handled = false;
   return jsi::Value::undefined();
@@ -450,44 +452,44 @@ jsi::Value dispatchScheduling(const EnginePtr& engine, RuntimeContext& context, 
   jsi::Runtime& runtime = *context.runtime;
   handled = true;
   if (name == "scheduleOnUI") {
-    (void)engine->scheduleOnUI(context, argAt(args, count, 0), argAt(args, count, 1));
+    (void)engine->scheduleOnUI(context, argAt(runtime, args, count, 0), argAt(runtime, args, count, 1));
     return jsi::Value::undefined();
   }
   if (name == "runOnUISync") {
-    return engine->runOnUISync(context, argAt(args, count, 0));
+    return engine->runOnUISync(context, argAt(runtime, args, count, 0));
   }
   if (name == "scheduleOnRN") {
-    (void)engine->scheduleOnRn(context, argAt(args, count, 0), argAt(args, count, 1));
+    (void)engine->scheduleOnRn(context, argAt(runtime, args, count, 0), argAt(runtime, args, count, 1));
     return jsi::Value::undefined();
   }
   if (name == "runOnRNSync") {
-    return engine->runOnRnSync(context, argAt(args, count, 0), argAt(args, count, 1));
+    return engine->runOnRnSync(context, argAt(runtime, args, count, 0), argAt(runtime, args, count, 1));
   }
   if (name == "scheduleOnRuntime" || name == "runOnRuntimeAsync") {
-    (void)engine->scheduleOnRuntime(context, runtimeIdOf(runtime, argAt(args, count, 0)),
-                                    argAt(args, count, 1));
+    (void)engine->scheduleOnRuntime(context, runtimeIdOf(runtime, argAt(runtime, args, count, 0)),
+                                    argAt(runtime, args, count, 1));
     return jsi::Value::undefined();
   }
   if (name == "scheduleOnRuntimeWithId" || name == "runOnRuntimeAsyncWithId") {
     (void)engine->scheduleOnRuntime(context, static_cast<uint32_t>(numberArg(args, count, 0)),
-                                    argAt(args, count, 1));
+                                    argAt(runtime, args, count, 1));
     return jsi::Value::undefined();
   }
   if (name == "runOnRuntimeSync") {
-    return engine->runOnRuntimeSync(context, runtimeIdOf(runtime, argAt(args, count, 0)),
-                                    argAt(args, count, 1));
+    return engine->runOnRuntimeSync(context, runtimeIdOf(runtime, argAt(runtime, args, count, 0)),
+                                    argAt(runtime, args, count, 1));
   }
   if (name == "runOnRuntimeSyncWithId") {
     return engine->runOnRuntimeSync(context, static_cast<uint32_t>(numberArg(args, count, 0)),
-                                    argAt(args, count, 1));
+                                    argAt(runtime, args, count, 1));
   }
   if (name == "handlePromise") {
     // Settles a promise of this runtime: the resolve/reject may be a plain function
     // of this runtime or a function owned by another one.
-    const jsi::Value settle = argAt(args, count, 0);
-    const jsi::Value valueArg = argAt(args, count, 1);
+    const jsi::Value settle = argAt(runtime, args, count, 0);
+    const jsi::Value valueArg = argAt(runtime, args, count, 1);
     if (settle.isObject() && settle.getObject(runtime).isFunction(runtime)) {
-      jsi::Value argument = valueArg;
+      jsi::Value argument(runtime, valueArg);
       const std::shared_ptr<NativeSerializable> payload = engine->resolveReference(context, valueArg);
       if (payload != nullptr && payload->payload() != nullptr) {
         bool decoded = false;
@@ -526,7 +528,7 @@ jsi::Value dispatchRuntime(const EnginePtr& engine, RuntimeContext& context, con
   if (name == "createWorkletRuntime") {
     const std::string runtimeName = stringArg(runtime, args, count, 0);
     const uint32_t runtimeId =
-        engine->createWorkerRuntime(context, runtimeName, argAt(args, count, 1),
+        engine->createWorkerRuntime(context, runtimeName, argAt(runtime, args, count, 1),
                                    boolArg(args, count, 4), boolArg(args, count, 5),
                                    boolArg(args, count, 7));
     jsi::Object handle(runtime);
@@ -577,12 +579,12 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
     // The JS layer decorates the returned object with its own accessors, so it gets
     // the materialized plain object rather than a bare reference.
     return engine->materializeSerializable(
-        context, engine->mintSynchronizable(context, argAt(args, count, 0), boolArg(args, count, 1)));
+        context, engine->mintSynchronizable(context, argAt(runtime, args, count, 0), boolArg(args, count, 1)));
   }
   if (name == "synchronizableGetDirty" || name == "synchronizableGetBlocking" ||
       name == "synchronizableSetBlocking" || name == "synchronizableSetDirty" ||
       name == "synchronizableLock" || name == "synchronizableUnlock") {
-    const std::shared_ptr<SynchronizableSlot> slot = slotOf(engine, context, argAt(args, count, 0));
+    const std::shared_ptr<SynchronizableSlot> slot = slotOf(engine, context, argAt(runtime, args, count, 0));
     if (slot == nullptr) {
       return jsi::Value::undefined();
     }
@@ -593,7 +595,7 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
       }
       bool decoded = false;
       jsi::Value value = engine->decodePayloadFor(context, *frame, decoded);
-      return decoded ? value : jsi::Value::undefined();
+      return decoded ? std::move(value) : jsi::Value::undefined();
     }
     if (name == "synchronizableGetBlocking") {
       const std::shared_ptr<const reanimated_core::Frame> frame = slot->read();
@@ -602,11 +604,11 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
       }
       bool decoded = false;
       jsi::Value value = engine->decodePayloadFor(context, *frame, decoded);
-      return decoded ? value : jsi::Value::undefined();
+      return decoded ? std::move(value) : jsi::Value::undefined();
     }
     if (name == "synchronizableSetBlocking" || name == "synchronizableSetDirty") {
       const std::shared_ptr<NativeSerializable> encoded =
-          engine->encodeValue(context, argAt(args, count, 1));
+          engine->encodeValue(context, argAt(runtime, args, count, 1));
       if (encoded != nullptr && encoded->payload() != nullptr) {
         slot->write(encoded->payload());
       }
