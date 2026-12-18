@@ -18,25 +18,30 @@ export const RuntimeKind = Object.freeze({
 
 /** @returns {number} The kind of the runtime the caller runs on. */
 export function getRuntimeKind() {
-  const kind = globalThis.__RUNTIME_KIND;
-  if (kind === RuntimeKind.UI || kind === RuntimeKind.Worker) {
+  'worklet';
+  const kind = globalThis.__RUNTIME_KIND ?? globalThis._RUNTIME_KIND;
+  if (kind === 2 || kind === 3) {
     return kind;
   }
-  return RuntimeKind.ReactNative;
+  return 1;
 }
 
 export function isRNRuntime() {
-  return getRuntimeKind() === RuntimeKind.ReactNative;
+  'worklet';
+  return (globalThis.__RUNTIME_KIND ?? globalThis._RUNTIME_KIND ?? 1) === 1;
 }
 
 export function isUIRuntime() {
-  return getRuntimeKind() === RuntimeKind.UI;
+  'worklet';
+  return (globalThis.__RUNTIME_KIND ?? globalThis._RUNTIME_KIND ?? 1) === 2;
 }
 
 export function isWorkerRuntime() {
-  return getRuntimeKind() === RuntimeKind.Worker;
+  'worklet';
+  return (globalThis.__RUNTIME_KIND ?? globalThis._RUNTIME_KIND ?? 1) === 3;
 }
 
 export function isWorkletRuntime() {
-  return !isRNRuntime();
+  'worklet';
+  return (globalThis.__RUNTIME_KIND ?? globalThis._RUNTIME_KIND ?? 1) !== 1;
 }

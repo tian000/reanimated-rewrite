@@ -76,4 +76,34 @@ export function unregisterSensor(_sensorId: number): void {
   // No-op in JS fallback.
 }
 
+/** Installs the native C++20 ReanimatedModuleProxy when running in a native host. */
+function installNativeReanimatedProxy(): void {
+  const g = globalThis as unknown as {
+    __reanimatedModuleProxy?: unknown;
+    __turboModuleProxy?: (name: string) => unknown;
+  };
+  if (g.__reanimatedModuleProxy !== undefined) {
+    return;
+  }
+  try {
+    const rn = tryRequire<{
+      TurboModuleRegistry?: { get?: (name: string) => unknown };
+      NativeModules?: Record<string, unknown>;
+    }>('react-native');
+    const mod = (rn?.TurboModuleRegistry?.get?.('ReanimatedModule') ??
+      rn?.NativeModules?.ReanimatedModule ??
+      g.__turboModuleProxy?.('ReanimatedModule')) as
+      | { installTurboModule?: () => boolean }
+      | null
+      | undefined;
+    if (mod !== null && mod !== undefined && typeof mod.installTurboModule === 'function') {
+      mod.installTurboModule();
+    }
+  } catch {
+    // Pure-JS / Jest environment without native module.
+  }
+}
+
+installNativeReanimatedProxy();
+
 export { logger };

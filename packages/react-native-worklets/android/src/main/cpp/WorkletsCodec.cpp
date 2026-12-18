@@ -209,8 +209,9 @@ bool WorkletsCodec::writeValue(RuntimeContext& context,
     return writer.writeHandleRef(serializable->handleSlot(), serializable->handleGeneration(),
                                  static_cast<uint8_t>(SerializableKind::BigInt));
   }
-  // Symbols (and any future primitive) have no Frame representation: fail loudly
-  // instead of silently sending `undefined`.
+  if (value.isSymbol()) {
+    return writer.writeString(value.getSymbol(runtime).toString(runtime));
+  }
   return false;
 }
 

@@ -130,15 +130,17 @@ void WorkletsEngine::detachRnRuntime() {
 }
 
 void WorkletsEngine::teardown() {
+  std::vector<std::shared_ptr<WorkerEntry>> workersToStop;
   {
     std::lock_guard<std::mutex> guard(workersMu_);
-    for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
-      if (entry->host != nullptr) {
-        (void)entry->host->abort();
-      }
-    }
-    workers_.clear();
+    workersToStop.swap(workers_);
   }
+  for (const std::shared_ptr<WorkerEntry>& entry : workersToStop) {
+    if (entry->host != nullptr) {
+      (void)entry->host->abort();
+    }
+  }
+  workersToStop.clear();
   if (ui_ != nullptr) {
     ui_->stop();
     ui_.reset();
@@ -495,8 +497,9 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintRemoteFunction(
     RuntimeContext& context, const jsi::Function& function, const std::string& name) {
   jsi::Runtime& runtime = *context.runtime;
   uint32_t remoteId = 0;
-  // A weak object only (P4): native never keeps a JS closure alive.
-  if (!remoteFunctions_.add(context.runtimeId, jsi::WeakObject(runtime, function), name, remoteId)) {
+  // Keep the remote callable alive until runtime teardown (cleared in tearDown).
+  jsi::Value fnVal(runtime, function);
+  if (!remoteFunctions_.add(context.runtimeId, fnVal.getObject(runtime), name, remoteId)) {
     refusals_.fetch_add(1, std::memory_order_acq_rel);
     return nullptr;
   }
@@ -674,6 +677,7 @@ jsi::Value WorkletsEngine::invokeWorklet(RuntimeContext& context,
     closure = jsi::Value(std::move(empty));
   }
   thisObject.setProperty(runtime, "__closure", std::move(closure));
+  thisObject.setProperty(runtime, "_recur", jsi::Value(runtime, function));
   return function.callWithThis(runtime, thisObject, args, count);
 }
 
@@ -1137,15 +1141,11 @@ jsi::Value WorkletsEngine::callSerializable(
       return invokeWorklet(context, *callee, values.data(), values.size());
     case SerializableKind::RemoteFunction: {
       if (callee->remoteRuntimeId() == context.runtimeId) {
-        const std::shared_ptr<jsi::WeakObject> weak = remoteFunctions_.object(callee->remoteId());
-        if (weak == nullptr) {
-          throw jsi::JSError(runtime, "this remote function was released");
-        }
-        jsi::Value locked = weak->lock(runtime);
-        if (!locked.isObject() || !locked.getObject(runtime).isFunction(runtime)) {
+        const std::shared_ptr<jsi::Object> fnObj = remoteFunctions_.object(callee->remoteId());
+        if (fnObj == nullptr || !fnObj->isFunction(runtime)) {
           throw jsi::JSError(runtime, "the remote function is no longer callable");
         }
-        return locked.getObject(runtime).getFunction(runtime).call(
+        return fnObj->getFunction(runtime).call(
             runtime, static_cast<const jsi::Value*>(values.data()), values.size());
       }
       dispatchRemoteCall(callee->remoteRuntimeId(), callee->remoteId(), argumentsFrame);
@@ -1344,8 +1344,8 @@ void WorkletsEngine::runRnJob(RnJob& job) {
   std::string error;
   try {
     if (job.kind == RnJobKind::CallRemote) {
-      const std::shared_ptr<jsi::WeakObject> weak = remoteFunctions_.object(job.remoteId);
-      if (weak == nullptr) {
+      const std::shared_ptr<jsi::Object> fnObj = remoteFunctions_.object(job.remoteId);
+      if (fnObj == nullptr) {
         error = "this remote function was released";
       } else {
         bool decoded = true;
@@ -1360,11 +1360,10 @@ void WorkletsEngine::runRnJob(RnJob& job) {
           for (size_t index = 0; index < count; ++index) {
             values.push_back(array.getValueAtIndex(runtime, index));
           }
-          jsi::Value locked = weak->lock(runtime);
-          if (!locked.isObject() || !locked.getObject(runtime).isFunction(runtime)) {
+          if (!fnObj->isFunction(runtime)) {
             error = "the remote function is no longer callable";
           } else {
-            result = locked.getObject(runtime).getFunction(runtime).call(
+            result = fnObj->getFunction(runtime).call(
                 runtime, static_cast<const jsi::Value*>(values.data()), values.size());
           }
         }
@@ -1560,8 +1559,8 @@ void WorkletsEngine::dispatchRemoteCall(uint32_t ownerRuntimeId,
     if (context == nullptr || context->runtime != &runtime) {
       return;
     }
-    const std::shared_ptr<jsi::WeakObject> weak = self->remoteFunctions_.object(remoteId);
-    if (weak == nullptr) {
+    const std::shared_ptr<jsi::Object> fnObj = self->remoteFunctions_.object(remoteId);
+    if (fnObj == nullptr) {
       self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
       return;
     }
@@ -1578,12 +1577,11 @@ void WorkletsEngine::dispatchRemoteCall(uint32_t ownerRuntimeId,
     for (size_t index = 0; index < count; ++index) {
       values.push_back(array.getValueAtIndex(runtime, index));
     }
-    jsi::Value locked = weak->lock(runtime);
-    if (!locked.isObject() || !locked.getObject(runtime).isFunction(runtime)) {
+    if (!fnObj->isFunction(runtime)) {
       self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
       return;
     }
-    (void)locked.getObject(runtime).getFunction(runtime).call(
+    (void)fnObj->getFunction(runtime).call(
         runtime, static_cast<const jsi::Value*>(values.data()), values.size());
   });
   if (!posted) {

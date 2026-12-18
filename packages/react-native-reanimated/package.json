@@ -30,7 +30,7 @@
   "codegenConfig": {
     "name": "RNReanimatedSpec",
     "type": "modules",
-    "jsSrcsDir": "src",
+    "jsSrcsDir": "src/specs",
     "android": {
       "javaPackageName": "com.reanimatedrewrite.reanimated"
     }

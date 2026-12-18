@@ -27,7 +27,7 @@
   "codegenConfig": {
     "name": "RNWorkletsSpec",
     "type": "modules",
-    "jsSrcsDir": "src",
+    "jsSrcsDir": "src/specs",
     "android": {
       "javaPackageName": "com.reanimatedrewrite.worklets"
     }

@@ -31,7 +31,21 @@ function bridgeRequire(id: string): unknown | undefined {
     return undefined;
   }
   try {
-    const loaded = require(id);
+    let loaded: unknown;
+    switch (id) {
+      case 'react':
+        loaded = require('react');
+        break;
+      case 'react-native':
+        loaded = require('react-native');
+        break;
+      case 'react-native-worklets':
+        loaded = require('react-native-worklets');
+        break;
+      default:
+        missingModules.add(id);
+        return undefined;
+    }
     moduleCache.set(id, loaded);
     return loaded;
   } catch {

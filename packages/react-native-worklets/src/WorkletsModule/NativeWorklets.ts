@@ -38,6 +38,23 @@ function getInjectedProxy(): WorkletsModuleProxy | undefined {
  * this package's import graph, so the package still loads in a plain host.
  */
 function getTurboModule(): Partial<IWorkletsModule> | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rn = require('react-native') as {
+      TurboModuleRegistry?: { get?: (name: string) => unknown };
+      NativeModules?: Record<string, unknown>;
+    };
+    const fromRegistry = rn?.TurboModuleRegistry?.get?.(kTurboModuleName);
+    if (typeof fromRegistry === 'object' && fromRegistry !== null) {
+      return fromRegistry as Partial<IWorkletsModule>;
+    }
+    const fromNative = rn?.NativeModules?.[kTurboModuleName];
+    if (typeof fromNative === 'object' && fromNative !== null) {
+      return fromNative as Partial<IWorkletsModule>;
+    }
+  } catch {
+    // Plain Node/web environment without react-native.
+  }
   const turboModuleProxy = workletsGlobals().__turboModuleProxy;
   if (typeof turboModuleProxy !== 'function') {
     return undefined;
@@ -87,7 +104,34 @@ function asProxy(
 
 function resolveWorkletsModule(): IWorkletsModule {
   const turboModule = getTurboModule();
-  const proxy = getInjectedProxy() ?? asProxy(turboModule);
+  let proxy = getInjectedProxy();
+  if (
+    proxy === undefined &&
+    turboModule !== undefined &&
+    typeof (turboModule as { installTurboModule?: unknown }).installTurboModule === 'function'
+  ) {
+    let installOk: unknown = 'not-called';
+    try {
+      installOk = (
+        turboModule as { installTurboModule(bundleModeEnabled: boolean): boolean }
+      ).installTurboModule(Boolean(workletsGlobals().__WORKLETS_BUNDLE_MODE__));
+    } catch (err) {
+      installOk = String(err);
+    }
+    proxy = getInjectedProxy();
+    if (proxy === undefined && typeof console !== 'undefined') {
+      console.warn('[NativeWorklets] installTurboModule did not inject proxy', {
+        installOk,
+        rawProxyType: typeof workletsGlobals().__workletsModuleProxy,
+      });
+    }
+  } else if (proxy === undefined && typeof console !== 'undefined' && typeof workletsGlobals().__turboModuleProxy === 'function') {
+    console.warn('[NativeWorklets] turboModule lookup failed', {
+      hasTurboModule: turboModule !== undefined,
+      keys: turboModule ? Object.keys(turboModule) : [],
+    });
+  }
+  proxy = proxy ?? asProxy(turboModule);
   if (proxy === undefined) {
     return createHostWorkletsModule();
   }

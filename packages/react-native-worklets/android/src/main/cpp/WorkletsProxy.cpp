@@ -258,6 +258,30 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
       name == "createSerializableLEGACY") {
     return encodeAsReference(engine, context, argAt(runtime, args, count, 0));
   }
+  if (name == "createSerializableMap") {
+    jsi::Array keys = argAt(runtime, args, count, 0).isObject()
+                          ? argAt(runtime, args, count, 0).getObject(runtime).getArray(runtime)
+                          : jsi::Array(runtime, 0);
+    jsi::Array vals = argAt(runtime, args, count, 1).isObject()
+                          ? argAt(runtime, args, count, 1).getObject(runtime).getArray(runtime)
+                          : jsi::Array(runtime, 0);
+    const jsi::Value mapVal = constructGlobal(runtime, "Map", nullptr, 0);
+    if (!mapVal.isObject()) {
+      return jsi::Value::undefined();
+    }
+    jsi::Object mapObj = mapVal.getObject(runtime);
+    jsi::Function setFn = mapObj.getPropertyAsFunction(runtime, "set");
+    const size_t n = std::min(keys.size(runtime), vals.size(runtime));
+    for (size_t i = 0; i < n; ++i) {
+      setFn.callWithThis(runtime, mapObj, keys.getValueAtIndex(runtime, i),
+                         vals.getValueAtIndex(runtime, i));
+    }
+    return encodeAsReference(engine, context, jsi::Value(std::move(mapObj)));
+  }
+  if (name == "createSerializableSet") {
+    jsi::Value setArgs[1] = {argAt(runtime, args, count, 0)};
+    return buildAndEncode(engine, context, "Set", setArgs, 1);
+  }
   if (name == "createSerializableHostObject") {
     const jsi::Value value = argAt(runtime, args, count, 0);
     if (!value.isObject()) {

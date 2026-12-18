@@ -204,7 +204,7 @@ uint64_t SerializableTable::rejectedOverflow() const RW_EXCLUDES(mu_) {
 // --- RemoteFunctionTable ----------------------------------------------------
 
 bool RemoteFunctionTable::add(uint32_t runtimeId,
-                              facebook::jsi::WeakObject object,
+                              facebook::jsi::Object object,
                               std::string name,
                               uint32_t& idOut) RW_EXCLUDES(mu_) {
   reanimated_core::ScopedLock guard(mu_);
@@ -216,7 +216,7 @@ bool RemoteFunctionTable::add(uint32_t runtimeId,
     nextId_ = 1;
   }
   Entry entry;
-  entry.object = std::make_shared<facebook::jsi::WeakObject>(std::move(object));
+  entry.object = std::make_shared<facebook::jsi::Object>(std::move(object));
   entry.info.runtimeId = runtimeId;
   entry.info.name = std::move(name);
   entry.live = true;
@@ -235,7 +235,7 @@ bool RemoteFunctionTable::info(uint32_t id, Info& out) const RW_EXCLUDES(mu_) {
   return true;
 }
 
-std::shared_ptr<facebook::jsi::WeakObject> RemoteFunctionTable::object(uint32_t id) const
+std::shared_ptr<facebook::jsi::Object> RemoteFunctionTable::object(uint32_t id) const
     RW_EXCLUDES(mu_) {
   reanimated_core::ScopedLock guard(mu_);
   const auto found = entries_.find(id);

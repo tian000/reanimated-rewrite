@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit;
  * module: no view code, no props, no commands.
  */
 @ReactModule(name = ReanimatedModule.NAME)
-public class ReanimatedModule extends ReactContextBaseJavaModule {
+public class ReanimatedModule extends NativeReanimatedModuleSpec {
   public static final String NAME = "ReanimatedModule";
 
   /** How long the JS thread waits for a main-thread teardown. */

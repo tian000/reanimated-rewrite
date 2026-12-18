@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
  * time, and the hops only post.
  */
 @ReactModule(name = WorkletsModule.NAME)
-public class WorkletsModule extends ReactContextBaseJavaModule {
+public class WorkletsModule extends NativeWorkletsModuleSpec {
   public static final String NAME = "WorkletsModule";
 
   /** How long the JS thread waits for the main thread to create the UI runtime. */

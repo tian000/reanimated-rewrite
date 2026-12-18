@@ -307,22 +307,21 @@ class RemoteFunctionTable {
   RemoteFunctionTable(const RemoteFunctionTable&) = delete;
   RemoteFunctionTable& operator=(const RemoteFunctionTable&) = delete;
 
-  // Registers a function owned by `runtimeId`. The object is weak (P4): native
-  // never keeps alive a JS closure the app dropped.
-  bool add(uint32_t runtimeId, facebook::jsi::WeakObject object, std::string name,
+  bool add(uint32_t runtimeId, facebook::jsi::Object object, std::string name,
            uint32_t& idOut) RW_EXCLUDES(mu_);
 
   bool info(uint32_t id, Info& out) const RW_EXCLUDES(mu_);
 
-  // The weak object; only dereferenced on the owning runtime's thread.
-  std::shared_ptr<facebook::jsi::WeakObject> object(uint32_t id) const RW_EXCLUDES(mu_);
+  // The callable object; only invoked on the owning runtime's thread and cleared
+  // before runtime teardown (P4).
+  std::shared_ptr<facebook::jsi::Object> object(uint32_t id) const RW_EXCLUDES(mu_);
 
   void clear() RW_EXCLUDES(mu_);
   [[nodiscard]] uint32_t liveCount() const RW_EXCLUDES(mu_);
 
  private:
   struct Entry {
-    std::shared_ptr<facebook::jsi::WeakObject> object;
+    std::shared_ptr<facebook::jsi::Object> object;
     Info info;
     bool live{false};
   };

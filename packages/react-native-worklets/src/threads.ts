@@ -102,9 +102,10 @@ export function runOnUIAsync<Args extends unknown[], ReturnValue>(
     const onUI = (): void => {
       'worklet';
       try {
-        resolve(worklet(...args));
+        const res = worklet(...args);
+        scheduleOnRN(resolve, res);
       } catch (error) {
-        reject(error);
+        scheduleOnRN(reject, error);
       }
     };
     scheduleOnUI(onUI);
@@ -121,15 +122,32 @@ export function scheduleOnRN<Args extends unknown[], ReturnValue>(
   fun: ((...args: Args) => ReturnValue) | RemoteFunction,
   ...args: Args
 ): void {
-  if (isRNRuntime()) {
+  'worklet';
+  const kind =
+    (globalThis as { __RUNTIME_KIND?: number; _RUNTIME_KIND?: number }).__RUNTIME_KIND ??
+    (globalThis as { _RUNTIME_KIND?: number })._RUNTIME_KIND ??
+    1;
+  if (kind === 1) {
     const callable = fun as (...args: Args) => ReturnValue;
     queueMicrotask(() => {
       try {
         callable(...args);
       } catch (error) {
-        reportScheduledFailure(error);
+        console.error(error);
       }
     });
+    return;
+  }
+  const proxy = (
+    globalThis as {
+      __workletsModuleProxy?: {
+        scheduleOnRN(fn: unknown, args?: unknown, stack?: unknown): void;
+        createSerializableArray(arr: unknown[]): unknown;
+      };
+    }
+  ).__workletsModuleProxy;
+  if (proxy !== undefined) {
+    proxy.scheduleOnRN(fun, proxy.createSerializableArray(args));
     return;
   }
   WorkletsModule.scheduleOnRN(
@@ -148,7 +166,9 @@ export function scheduleOnRN<Args extends unknown[], ReturnValue>(
 export function runOnJS<Args extends unknown[], ReturnValue>(
   fun: ((...args: Args) => ReturnValue) | RemoteFunction
 ): (...args: Args) => void {
+  'worklet';
   return (...args: Args) => {
+    'worklet';
     scheduleOnRN(fun, ...args);
   };
 }
@@ -158,8 +178,24 @@ export function runOnRNSync<Args extends unknown[], ReturnValue>(
   fun: ((...args: Args) => ReturnValue) | RemoteFunction,
   ...args: Args
 ): ReturnValue {
-  if (isRNRuntime()) {
+  'worklet';
+  const kind =
+    (globalThis as { __RUNTIME_KIND?: number; _RUNTIME_KIND?: number }).__RUNTIME_KIND ??
+    (globalThis as { _RUNTIME_KIND?: number })._RUNTIME_KIND ??
+    1;
+  if (kind === 1) {
     return (fun as (...args: Args) => ReturnValue)(...args);
+  }
+  const proxy = (
+    globalThis as {
+      __workletsModuleProxy?: {
+        runOnRNSync(fn: unknown, args?: unknown, stack?: unknown): unknown;
+        createSerializableArray(arr: unknown[]): unknown;
+      };
+    }
+  ).__workletsModuleProxy;
+  if (proxy !== undefined) {
+    return proxy.runOnRNSync(fun, proxy.createSerializableArray(args)) as ReturnValue;
   }
   return WorkletsModule.runOnRNSync(
     fun as RemoteFunction,
@@ -175,6 +211,7 @@ export function runOnRNSync<Args extends unknown[], ReturnValue>(
  *   nothing left for the JavaScript side to flush.
  */
 export function callMicrotasks(): void {
+  'worklet';
   // Intentional no-op.
 }
 
@@ -185,5 +222,12 @@ export function callMicrotasks(): void {
  * a stable synthetic id per runtime kind.
  */
 export function getCurrentThreadId(): string {
+  'worklet';
+  const proxy = (
+    globalThis as { __workletsModuleProxy?: { getCurrentThreadId(): string } }
+  ).__workletsModuleProxy;
+  if (proxy !== undefined) {
+    return proxy.getCurrentThreadId();
+  }
   return WorkletsModule.getCurrentThreadId();
 }
