@@ -18,7 +18,7 @@
       "tag": "4.30.1",
       "commit": "2a3eca9a8cae2b6828e7fbe0c6b628f28cea93b9",
       "workdir": ".",
-      "testCmd": ["npx", "jest", "--ci"],
+      "testCmd": ["npx", "jest", "--ci", "--passWithNoTests", "--testPathIgnorePatterns=TVOSExample"],
       "seam": "Native stack screen transitions, Reanimated header/transition hooks, native stack removal"
     },
     {

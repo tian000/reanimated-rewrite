@@ -20,6 +20,7 @@
     "submodules": "git submodule update --init --depth 1"
   },
   "devDependencies": {
+    "@babel/runtime": "^8.1.8",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"
   },

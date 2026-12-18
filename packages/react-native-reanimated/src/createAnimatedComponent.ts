@@ -276,41 +276,152 @@ function configureLayoutAnimations(tag: number, props: AnyProps): void {
   }
 }
 
+interface EventHandlerLike {
+  registerForEvents(viewTag: number, fallbackEventName?: string): void;
+  unregisterFromEvents(viewTag: number): void;
+}
+
+function extractEventHandler(value: unknown): EventHandlerLike | null {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return null;
+  }
+  const obj = value as {
+    workletEventHandler?: EventHandlerLike;
+    registerForEvents?: unknown;
+    unregisterFromEvents?: unknown;
+  };
+  if (
+    obj.workletEventHandler !== undefined &&
+    typeof obj.workletEventHandler.registerForEvents === 'function' &&
+    typeof obj.workletEventHandler.unregisterFromEvents === 'function'
+  ) {
+    return obj.workletEventHandler;
+  }
+  if (
+    typeof obj.registerForEvents === 'function' &&
+    typeof obj.unregisterFromEvents === 'function'
+  ) {
+    return obj as unknown as EventHandlerLike;
+  }
+  return null;
+}
+
+interface ManagedComponentLike {
+  props?: AnyProps;
+  _componentViewTag?: number;
+  getComponentViewTag?: () => number;
+}
+
 /**
- * Native events manager: tracks the host view a set of handlers is registered
- * for. Handlers themselves are plain functions in the JS runtime.
+ * Native events manager: tracks the host view a set of WorkletEventHandlers is
+ * registered for and diffs props across updates.
  */
 export class NativeEventsManager {
+  #component: ManagedComponentLike | null;
+
   #getTag: () => number;
 
   #setNativeProps?: (ref: unknown, props: AnyProps) => void;
 
   #attached = false;
 
+  #attachedTag = -1;
+
+  #registered = new Map<string, EventHandlerLike>();
+
   constructor(
-    component: { getComponentViewTag(): number } | (() => number),
+    component: ManagedComponentLike | (() => number),
     options?: { setNativeProps?: (ref: unknown, props: AnyProps) => void }
   ) {
-    this.#getTag =
-      typeof component === 'function' ? component : () => component.getComponentViewTag();
+    if (typeof component === 'function') {
+      this.#component = null;
+      this.#getTag = component;
+    } else {
+      this.#component = component;
+      this.#getTag = () => {
+        if (typeof component.getComponentViewTag === 'function') {
+          return component.getComponentViewTag();
+        }
+        return typeof component._componentViewTag === 'number' ? component._componentViewTag : -1;
+      };
+    }
     this.#setNativeProps = options?.setNativeProps;
   }
 
+  #collectHandlers(props: Readonly<AnyProps> | undefined): Map<string, EventHandlerLike> {
+    const out = new Map<string, EventHandlerLike>();
+    if (props === undefined || props === null) {
+      return out;
+    }
+    for (const [key, value] of Object.entries(props)) {
+      const handler = extractEventHandler(value);
+      if (handler !== null) {
+        out.set(key, handler);
+      }
+    }
+    return out;
+  }
+
   attachEvents(): void {
-    if (this.#getTag() < 0) {
+    const tag = this.#getTag();
+    if (tag < 0) {
       return;
     }
     this.#attached = true;
+    this.#attachedTag = tag;
+    const handlers = this.#collectHandlers(this.#component?.props);
+    for (const [key, handler] of handlers.entries()) {
+      const existing = this.#registered.get(key);
+      if (existing === handler) {
+        continue;
+      }
+      if (existing !== undefined) {
+        existing.unregisterFromEvents(tag);
+      }
+      handler.registerForEvents(tag, key);
+      this.#registered.set(key, handler);
+    }
   }
 
   detachEvents(): void {
+    const tag = this.#attachedTag >= 0 ? this.#attachedTag : this.#getTag();
+    for (const handler of this.#registered.values()) {
+      if (tag >= 0) {
+        handler.unregisterFromEvents(tag);
+      }
+    }
+    this.#registered.clear();
     this.#attached = false;
+    this.#attachedTag = -1;
   }
 
-  updateEvents(_prevProps?: Readonly<AnyProps>): void {
+  updateEvents(prevProps?: Readonly<AnyProps>): void {
+    const tag = this.#getTag();
+    if (tag < 0) {
+      return;
+    }
     if (!this.#attached) {
       this.attachEvents();
+      return;
     }
+    const nextHandlers = this.#collectHandlers(this.#component?.props);
+    const prevHandlers =
+      prevProps !== undefined ? this.#collectHandlers(prevProps) : new Map(this.#registered);
+
+    for (const [key, prevHandler] of prevHandlers.entries()) {
+      const nextHandler = nextHandlers.get(key);
+      if (nextHandler !== prevHandler) {
+        prevHandler.unregisterFromEvents(tag);
+        this.#registered.delete(key);
+      }
+    }
+    for (const [key, nextHandler] of nextHandlers.entries()) {
+      if (this.#registered.get(key) !== nextHandler) {
+        nextHandler.registerForEvents(tag, key);
+        this.#registered.set(key, nextHandler);
+      }
+    }
+    this.#attachedTag = tag;
   }
 
   /** Kept for parity with the native implementation. */

@@ -1,0 +1,1 @@
+export { NativeEventsManager } from '../createAnimatedComponent';
