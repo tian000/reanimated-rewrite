@@ -9,6 +9,7 @@ Upstream suites test features one at a time on a quiet app. Real apps fail on co
 | --- | --- | --- |
 | `desktop/native-access-during-sync` | Two threads inside one Hermes runtime (P3) | Zero overlaps detected by host wrapper; process alive |
 | `desktop/bundle-mode-lifecycle` | Jobs/events racing bundle load, abort, or RN reload (P1, P7) | Zero jobs run before `Ready`; zero orphans after reload/teardown under TSan |
+| `desktop/eager-prepared-fallback` | Per-worklet `evaluateJavaScript` instead of prepared compilation (P7) | Worklet executed via `prepareJavaScript` + `evaluatePreparedJavaScript`; 0 runtime overlaps |
 | `desktop/many-worklets` | Per-worklet memory blow-up (lazy compile / `evaluateJavaScript`) | Post-GC process memory per worklet within baseline factor |
 | `desktop/resend-shared-graph` | Rebuilding captured worklet graphs on every send | Target Hermes bytes allocated per resend vs fresh graph |
 | `desktop/long-session-retention` | Unbounded heap/native growth in long sessions (P4) | Flat second-half UI live heap and native slope over 2,000 rounds |

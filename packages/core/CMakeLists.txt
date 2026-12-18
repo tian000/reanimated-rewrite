@@ -7,12 +7,19 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(reanimated_core STATIC
   src/UnifiedCore.cpp
+  src/Runtime/HandleTable.cpp
+  src/Runtime/ReleaseQueue.cpp
+  src/Runtime/RunLoop.cpp
+  src/Runtime/BundleModeLoader.cpp
 )
 
 target_include_directories(reanimated_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 
+# The core never includes <jsi/jsi.h>: GuardedRuntime lives in the header-only
+# Runtime/JsiGuardedRuntime.h that only JSI-aware targets (host-jsi-gates,
+# iOS/Android) include, so reanimated-dst builds without Hermes headers.
 target_compile_options(reanimated_core PRIVATE
   -Wall -Wextra -Werror -Wswitch-enum -Wshadow -Wimplicit-fallthrough
 )
