@@ -28,7 +28,7 @@
       "tag": "v1.0.4",
       "commit": "434bd9f2fb3c95c02c5db8ada376858b5ca3f873",
       "workdir": ".",
-      "testCmd": ["npx", "jest", "--ci"],
+      "testCmd": ["npx", "react-scripts", "test", "--watchAll=false", "--env=jsdom"],
       "seam": "Frozen Suspense subtrees, settled animated props reveal without resetting or leaking mappers"
     },
     {
