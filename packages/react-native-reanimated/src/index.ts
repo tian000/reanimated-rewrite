@@ -198,7 +198,7 @@ export const createWorkletRuntime: typeof Api.createWorkletRuntime = M_workletFu
 export const executeOnUIRuntimeSync: typeof Api.executeOnUIRuntimeSync = M_workletFunctions.executeOnUIRuntimeSync;
 export const isWorkletFunction: typeof Api.isWorkletFunction = M_workletFunctions.isWorkletFunction;
 export const makeShareableCloneRecursive: typeof Api.makeShareableCloneRecursive = M_workletFunctions.makeShareableCloneRecursive as unknown as typeof Api.makeShareableCloneRecursive;
-export const runOnJS: typeof Api.runOnJS = M_workletFunctions.runOnJS;
+export const runOnJS: typeof Api.runOnJS = M_workletFunctions.runOnJS as unknown as typeof Api.runOnJS;
 export const runOnRuntime: typeof Api.runOnRuntime = M_workletFunctions.runOnRuntime as unknown as typeof Api.runOnRuntime;
 export const runOnUI: typeof Api.runOnUI = M_workletFunctions.runOnUI;
 

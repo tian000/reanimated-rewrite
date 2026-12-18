@@ -46,37 +46,59 @@ function attachObservers(): void {
   });
 }
 
-/** Coalesces mapper runs into one microtask. */
+let isFlushing = false;
+
+/** Coalesces mapper runs; flushes synchronously when not already inside a flush. */
 export function scheduleFlush(): void {
-  if (flushScheduled) {
+  if (isFlushing) {
     return;
   }
-  flushScheduled = true;
-  const flush = (): void => {
-    flushScheduled = false;
-    runDirtyMappers();
-  };
-  if (typeof queueMicrotask === 'function') {
-    queueMicrotask(flush);
-    return;
-  }
-  Promise.resolve().then(flush);
+  runDirtyMappers();
 }
 
-/** Runs every dirty mapper exactly once. */
+/** Runs every dirty mapper until quiescent, isolating faults so sibling mappers still run. */
 export function runDirtyMappers(): void {
-  for (const mapper of Array.from(mappers.values())) {
-    if (mapper.disposed || !mapper.dirty) {
-      continue;
+  if (isFlushing) {
+    return;
+  }
+  isFlushing = true;
+  let firstError: unknown = null;
+  let hasError = false;
+  try {
+    let passes = 0;
+    const MAX_PASSES = 64;
+    while (passes < MAX_PASSES) {
+      passes += 1;
+      let ranAny = false;
+      for (const mapper of Array.from(mappers.values())) {
+        if (mapper.disposed || !mapper.dirty) {
+          continue;
+        }
+        mapper.dirty = false;
+        ranAny = true;
+        try {
+          mapper.worklet(false);
+        } catch (error) {
+          if (!hasError) {
+            hasError = true;
+            firstError = error;
+          } else {
+            logger.error(
+              `[react-native-reanimated] a mapper threw: ${(error as Error)?.message ?? String(error)}`
+            );
+          }
+        }
+      }
+      if (!ranAny) {
+        break;
+      }
     }
-    mapper.dirty = false;
-    try {
-      mapper.worklet(false);
-    } catch (error) {
-      logger.error(
-        `[react-native-reanimated] a mapper threw: ${(error as Error)?.message ?? String(error)}`
-      );
-    }
+  } finally {
+    isFlushing = false;
+    flushScheduled = false;
+  }
+  if (hasError) {
+    throw firstError;
   }
 }
 

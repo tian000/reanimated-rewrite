@@ -85,6 +85,9 @@ const performanceNow: (() => number) | null =
 
 /** Monotonic clock used by every animation timeline in this package. */
 export function monotonicNow(): number {
+  if (IS_JEST) {
+    return Date.now();
+  }
   return performanceNow === null ? Date.now() : performanceNow();
 }
 

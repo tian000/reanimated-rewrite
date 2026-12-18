@@ -982,9 +982,16 @@ export function withStyleAnimation(
     current: {},
     styleAnimations,
     isHigherOrder: true,
-    onStart(nextAnimation) {
-      const current = startFromPreviousAnimation ? (nextAnimation.current as StyleProps) : {};
-      startStyleAnimations(styleAnimations, current, Date.now());
+    onStart(nextAnimation, value, now) {
+      const current =
+        startFromPreviousAnimation && isRecord(nextAnimation.current)
+          ? (nextAnimation.current as StyleProps)
+          : isRecord(value)
+            ? (value as StyleProps)
+            : {};
+      const startTime = typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+      startStyleAnimations(styleAnimations, current, startTime);
+      nextAnimation.current = materializeStyle(styleAnimations, current) as StyleProps;
     },
     onFrame(nextAnimation, timestamp) {
       const finished = stepStyleAnimations(styleAnimations, timestamp);

@@ -490,35 +490,38 @@ export function RGBtoHSV(r: number, g: number, b: number): HSV {
 /** Converts an HSV triple (h in 0..1) to `[r, g, b, a]` channels. */
 export function HSVtoRGB(h: number, s: number, v: number, alpha: number): ParsedColorArray {
   const hue = ((h % 1) + 1) % 1;
-  const chroma = v * s;
-  const secondary = chroma * (1 - Math.abs(((hue * 6) % 2) - 1));
-  const match = v - chroma;
-  const sector = Math.floor(hue * 6) % 6;
-  let rgb: [number, number, number];
-  switch (sector) {
+  const i = Math.floor(hue * 6);
+  const f = hue * 6 - i;
+  const p = v * (1 - s);
+  const q = v * (1 - f * s);
+  const t = v * (1 - (1 - f) * s);
+  let r: number;
+  let g: number;
+  let b: number;
+  switch (i % 6) {
     case 0:
-      rgb = [chroma, secondary, 0];
+      r = v; g = t; b = p;
       break;
     case 1:
-      rgb = [secondary, chroma, 0];
+      r = q; g = v; b = p;
       break;
     case 2:
-      rgb = [0, chroma, secondary];
+      r = p; g = v; b = t;
       break;
     case 3:
-      rgb = [0, secondary, chroma];
+      r = p; g = q; b = v;
       break;
     case 4:
-      rgb = [secondary, 0, chroma];
+      r = t; g = p; b = v;
       break;
     default:
-      rgb = [chroma, 0, secondary];
+      r = v; g = p; b = q;
       break;
   }
   return [
-    (rgb[0] + match) * MAX_CHANNEL,
-    (rgb[1] + match) * MAX_CHANNEL,
-    (rgb[2] + match) * MAX_CHANNEL,
+    r * MAX_CHANNEL,
+    g * MAX_CHANNEL,
+    b * MAX_CHANNEL,
     alpha,
   ];
 }

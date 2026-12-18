@@ -26,6 +26,7 @@ import {
   updateFrameCallback,
 } from './frameCallback';
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
+import { findNodeHandle } from './platformFunctions/findNodeHandle';
 import { addFrameTask } from './internal/frameLoop';
 import { monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
@@ -153,17 +154,16 @@ function createStyleUpdater<Style extends StyleProps>(
       publish(nextStyle);
       return;
     }
-    if (running !== null) {
-      return;
-    }
+    const prevAnimation = running;
     const animation = withStyleAnimation(nextStyle);
     running = animation;
     animation.onStart(
       animation,
       state.handle.initial.value,
       monotonicNow(),
-      null as unknown as typeof animation
+      (prevAnimation ?? null) as unknown as typeof animation
     );
+    publish(animation.current as Style);
     if (taskId === null) {
       taskId = addFrameTask((timestamp) => {
         if (running === null) {
@@ -204,14 +204,19 @@ export function useAnimatedStyle<Style extends StyleProps>(
   const stateRef = React.useRef<HandleState<Style> | null>(null);
   if (stateRef.current === null) {
     stateRef.current = createHandleState<Style>(updater);
+    const initialUpdater = createStyleUpdater(stateRef.current, updater);
+    stateRef.current.handle.styleUpdaterContainer.current = initialUpdater;
+    initialUpdater();
   }
   const state = stateRef.current;
 
   React.useEffect(() => {
-    const styleUpdater = createStyleUpdater(state, updater);
+    const styleUpdater =
+      state.handle.styleUpdaterContainer.current ?? createStyleUpdater(state, updater);
     state.handle.styleUpdaterContainer.current = styleUpdater;
     const mapperId = startMapper(styleUpdater);
     return () => {
+      state.handle.styleUpdaterContainer.current = undefined;
       stopMapper(mapperId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -230,23 +235,30 @@ export const useAnimatedProps = <Props extends object>(
   const React = getReact();
   const targetRef = React.useRef<Record<string, unknown> | null>(null);
   const stateRef = React.useRef<HandleState<StyleProps> | null>(null);
+  const publishInto = (props: StyleProps): void => {
+    const t = targetRef.current;
+    if (t === null) {
+      return;
+    }
+    for (const key of Object.keys(t)) {
+      if (!(key in props)) {
+        delete t[key];
+      }
+    }
+    Object.assign(t, props);
+  };
   if (targetRef.current === null) {
     targetRef.current = {};
   }
   if (stateRef.current === null) {
     stateRef.current = createHandleState<StyleProps>(() => updater() as StyleProps);
+    const initUpdater = createStyleUpdater(stateRef.current, () => updater() as StyleProps);
+    stateRef.current.handle.styleUpdaterContainer.current = initUpdater;
+    initUpdater();
+    publishInto(stateRef.current.handle.initial.value);
   }
   const target = targetRef.current;
   const state = stateRef.current;
-
-  const publishInto = (props: StyleProps): void => {
-    for (const key of Object.keys(target)) {
-      if (!(key in props)) {
-        delete target[key];
-      }
-    }
-    Object.assign(target, props);
-  };
 
   React.useEffect(() => {
     const adapterList = Array.isArray(adapters) ? adapters : adapters ? [adapters] : [];
@@ -370,11 +382,31 @@ export function createAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<
   const cleanups = new Map<AnimatedRefObserver, () => void>();
   const state: { current: TRef | null } = { current: null };
 
-  const notify = (tag: number | null): void => {
+  const resolveTag = (instance: unknown): number | null => {
+    const direct = viewTagOf(instance);
+    if (direct !== null) {
+      return direct;
+    }
+    if (instance === null || instance === undefined) {
+      return null;
+    }
+    const found = findNodeHandle(instance as never);
+    return typeof found === 'number' && Number.isFinite(found) ? found : null;
+  };
+
+  let lastObservedTag: number | null = null;
+  let pendingDetach = false;
+
+  const runCleanups = (): void => {
     for (const cleanup of cleanups.values()) {
       cleanup();
     }
     cleanups.clear();
+  };
+
+  const notifyAttach = (tag: number): void => {
+    runCleanups();
+    lastObservedTag = tag;
     for (const observer of Array.from(observers)) {
       const cleanup = observer(tag);
       if (typeof cleanup === 'function') {
@@ -383,15 +415,32 @@ export function createAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<
     }
   };
 
-  const animatedRef = ((ref?: unknown): number | null => {
-    const previousTag = viewTagOf(state.current);
-    state.current = (ref ?? null) as TRef | null;
-    const nextTag = viewTagOf(state.current);
-    if (previousTag !== nextTag) {
-      notify(nextTag);
+  const animatedRef = (function (this: unknown, ...args: unknown[]): number | null {
+    if (args.length === 0) {
+      return resolveTag(state.current);
+    }
+    const nextRef = (args[0] ?? null) as TRef | null;
+    state.current = nextRef;
+    const nextTag = resolveTag(nextRef);
+    if (nextTag === null) {
+      if (lastObservedTag !== null && !pendingDetach) {
+        pendingDetach = true;
+        Promise.resolve().then(() => {
+          pendingDetach = false;
+          if (resolveTag(state.current) === null && lastObservedTag !== null) {
+            lastObservedTag = null;
+            runCleanups();
+          }
+        });
+      }
+      return null;
+    }
+    pendingDetach = false;
+    if (nextTag !== lastObservedTag) {
+      notifyAttach(nextTag);
     }
     return nextTag;
-  }) as AnimatedRef<TRef>;
+  }) as unknown as AnimatedRef<TRef>;
 
   Object.defineProperty(animatedRef, 'current', {
     get: () => state.current,
@@ -403,9 +452,13 @@ export function createAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<
   });
   animatedRef.observe = (observer: AnimatedRefObserver): (() => void) => {
     observers.add(observer);
-    const cleanup = observer(viewTagOf(state.current));
-    if (typeof cleanup === 'function') {
-      cleanups.set(observer, cleanup);
+    const currentTag = resolveTag(state.current);
+    if (currentTag !== null) {
+      lastObservedTag = currentTag;
+      const cleanup = observer(currentTag);
+      if (typeof cleanup === 'function') {
+        cleanups.set(observer, cleanup);
+      }
     }
     return () => {
       observers.delete(observer);
@@ -416,7 +469,7 @@ export function createAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<
       }
     };
   };
-  animatedRef.getTag = (): number | null => viewTagOf(state.current);
+  animatedRef.getTag = (): number | null => resolveTag(state.current);
   return animatedRef;
 }
 
@@ -480,17 +533,32 @@ export function useFrameCallback(
   const idRef = React.useRef<number>(-1);
   if (idRef.current < 0) {
     idRef.current = registerFrameCallback(callback);
+    if (!autostart) {
+      setFrameCallbackActive(idRef.current, false);
+    }
   }
   const callbackId = idRef.current;
-  const [isActive, setIsActive] = React.useState(autostart);
+  type FrameCallbackHandle = {
+    isActive: boolean;
+    callbackId: number;
+    setActive: (active: boolean) => void;
+  };
+  const handleRef = React.useRef<FrameCallbackHandle | null>(null);
+  if (handleRef.current === null) {
+    const handle: FrameCallbackHandle = {
+      isActive: autostart,
+      callbackId,
+      setActive: (active: boolean) => {
+        handle.isActive = active;
+        setFrameCallbackActive(callbackId, active);
+      },
+    };
+    handleRef.current = handle;
+  }
 
   React.useEffect(() => {
     updateFrameCallback(callbackId, callback);
   }, [callbackId, callback]);
-
-  React.useEffect(() => {
-    setFrameCallbackActive(callbackId, isActive);
-  }, [callbackId, isActive]);
 
   React.useEffect(() => {
     return () => {
@@ -498,23 +566,19 @@ export function useFrameCallback(
     };
   }, [callbackId]);
 
-  const setActive = React.useCallback(
-    (active: boolean) => {
-      setFrameCallbackActive(callbackId, active);
-      setIsActive(active);
-    },
-    [callbackId]
-  );
-
-  return { setActive, isActive, callbackId };
+  return handleRef.current;
 }
 
 /** Shared value with the time elapsed since the first frame. */
 export function useTimestamp(isActive = true): SharedValue<number> {
+  const React = getReact();
   const timestamp = useSharedValue(0);
-  useFrameCallback((frameInfo: FrameInfo) => {
+  const frameCallback = useFrameCallback((frameInfo: FrameInfo) => {
     timestamp.value = frameInfo.timeSinceFirstFrame;
   }, isActive);
+  React.useEffect(() => {
+    frameCallback.setActive(isActive);
+  }, [frameCallback, isActive]);
   return timestamp;
 }
 

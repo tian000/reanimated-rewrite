@@ -8,6 +8,7 @@
  */
 import { createAnimatedComponent } from './createAnimatedComponent';
 import { getReact, getReactNative } from './internal/react';
+import { isSharedValue } from './isSharedValue';
 import type { SharedValue } from './commonTypes';
 
 type ComponentLike = (props: Record<string, unknown>) => unknown;
@@ -34,17 +35,60 @@ function animatedHost(name: string): ComponentLike {
 }
 
 function lazyAnimatedHost(name: string): ComponentLike {
-  const Lazy = (props: Record<string, unknown>): unknown => {
-    const React = getReact();
-    return React.createElement(animatedHost(name) as never, props as never);
-  };
-  return Lazy as ComponentLike;
+  const React = getReact();
+  const Lazy = React.forwardRef((props: unknown, ref: unknown): unknown => {
+    const p = (props ?? {}) as Record<string, unknown>;
+    return React.createElement(animatedHost(name) as never, { ...p, ref } as never);
+  });
+  return Lazy as unknown as ComponentLike;
 }
 
 /** `Animated.View`. */
 export const AnimatedView = lazyAnimatedHost('View');
-/** `Animated.Text`. */
-export const AnimatedText = lazyAnimatedHost('Text');
+function unwrapTextChildren(children: unknown, sharedOut: unknown[]): unknown {
+  if (isSharedValue(children)) {
+    sharedOut.push(children);
+    return children.value;
+  }
+  if (Array.isArray(children)) {
+    return children.map((child) => unwrapTextChildren(child, sharedOut));
+  }
+  return children;
+}
+
+/** `Animated.Text` with reactive SharedValue children support. */
+export function AnimatedText(props: Record<string, unknown>): unknown {
+  const React = getReact();
+  const [, setTick] = React.useState(0);
+  const sharedChildren: unknown[] = [];
+  const resolvedChildren = unwrapTextChildren(props.children, sharedChildren);
+
+  React.useEffect(() => {
+    if (sharedChildren.length === 0) {
+      return;
+    }
+    const unsubs: Array<() => void> = [];
+    for (let i = 0; i < sharedChildren.length; i += 1) {
+      const sv = sharedChildren[i] as {
+        addListener(id: number, fn: () => void): void;
+        removeListener(id: number): void;
+      };
+      const listenerId = 900_000 + i;
+      sv.addListener(listenerId, () => setTick((n: number) => n + 1));
+      unsubs.push(() => sv.removeListener(listenerId));
+    }
+    return () => {
+      for (const unsub of unsubs) {
+        unsub();
+      }
+    };
+  });
+
+  return React.createElement(animatedHost('Text') as never, {
+    ...props,
+    children: resolvedChildren,
+  } as never);
+}
 /** `Animated.Image`. */
 export const AnimatedImage = lazyAnimatedHost('Image');
 /** `Animated.ScrollView` component (without the `scrollViewOffset` sugar). */

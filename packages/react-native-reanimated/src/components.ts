@@ -7,6 +7,9 @@ import { getReact } from './internal/react';
 import { ReduceMotion } from './commonTypes';
 import { ReducedMotionManager } from './reducedMotion';
 import { viewTagOf, type HostInstanceLike } from './internal/react';
+import { setShouldAnimateExitingForTag } from './core';
+import { findNodeHandle } from './platformFunctions/findNodeHandle';
+import { logger } from './logger';
 
 interface LayoutAnimationConfigProps {
   skipEntering?: boolean;
@@ -34,57 +37,105 @@ function getSkipEnteringContext(): { Provider: unknown; Consumer: unknown } {
 
 export const SkipEnteringContext = getSkipEnteringContext();
 
+function resolveChildTag(instance: unknown): number | null {
+  if (instance === null || instance === undefined) {
+    return null;
+  }
+  const direct = viewTagOf(instance);
+  if (direct !== null) {
+    return direct;
+  }
+  if (
+    typeof instance === 'object' &&
+    typeof (instance as { getComponentViewTag?: unknown }).getComponentViewTag === 'function'
+  ) {
+    const tag = (instance as { getComponentViewTag(): number }).getComponentViewTag();
+    return typeof tag === 'number' && Number.isFinite(tag) && tag >= 0 ? tag : null;
+  }
+  return null;
+}
+
 /**
  * Skips entering/exiting animations for its subtree.
  */
-export class LayoutAnimationConfig {
-  props: LayoutAnimationConfigProps;
+export function LayoutAnimationConfig(props: LayoutAnimationConfigProps): unknown {
+  const React = getReact();
+  const skipEnteringRef = React.useRef<{ current: boolean }>({
+    current: props.skipEntering === true,
+  });
+  skipEnteringRef.current.current = props.skipEntering === true;
 
-  _childInstance: HostInstanceLike | null = null;
+  const childInstancesRef = React.useRef<Map<number, unknown>>(new Map());
+  const skipExitingRef = React.useRef<boolean | undefined>(props.skipExiting);
+  skipExitingRef.current = props.skipExiting;
 
-  _childRef: ChildRef = { child: null };
+  React.useEffect(() => {
+    const instances = childInstancesRef.current;
+    return () => {
+      if (skipExitingRef.current === undefined) {
+        return;
+      }
+      const shouldAnimate = !skipExitingRef.current;
+      if (instances.size === 0) {
+        const fallback = findNodeHandle(null as never);
+        if (typeof fallback === 'number' && Number.isFinite(fallback)) {
+          setShouldAnimateExitingForTag(fallback, shouldAnimate);
+        }
+        return;
+      }
+      let anyResolved = false;
+      for (const instance of instances.values()) {
+        const tag = resolveChildTag(instance);
+        if (tag !== null) {
+          setShouldAnimateExitingForTag(tag, shouldAnimate);
+          anyResolved = true;
+        }
+      }
+      if (!anyResolved) {
+        logger.warn(
+          '[Reanimated] LayoutAnimationConfig could not resolve child ref; falling back to findNodeHandle.'
+        );
+        const fallback = findNodeHandle(instances.values().next().value as never);
+        if (typeof fallback === 'number' && Number.isFinite(fallback)) {
+          setShouldAnimateExitingForTag(fallback, shouldAnimate);
+        }
+      }
+    };
+  }, []);
 
-  _skipEnteringRef = { current: false };
-
-  constructor(props: LayoutAnimationConfigProps) {
-    this.props = props;
+  let renderedChildren: unknown = props.children;
+  if (props.skipExiting !== undefined) {
+    const childArray = Array.isArray(props.children) ? props.children : [props.children];
+    const cloned = childArray.map((child: unknown, index: number) => {
+      if (child === null || child === undefined || typeof child !== 'object') {
+        return child;
+      }
+      const element = child as { props?: { ref?: unknown }; ref?: unknown };
+      const existingRef = element.props?.ref ?? element.ref;
+      const attachRef = (instance: unknown): void => {
+        if (instance !== null && instance !== undefined) {
+          childInstancesRef.current.set(index, instance);
+        }
+        if (typeof existingRef === 'function') {
+          existingRef(instance);
+        } else if (existingRef !== null && typeof existingRef === 'object') {
+          (existingRef as { current: unknown }).current = instance;
+        }
+      };
+      return (React as unknown as { cloneElement(el: unknown, p: Record<string, unknown>): unknown }).cloneElement(
+        child,
+        { ref: attachRef }
+      );
+    });
+    renderedChildren = Array.isArray(props.children) ? cloned : cloned[0];
   }
 
-  _setChildInstance = (instance: unknown): void => {
-    this._childInstance = (instance ?? null) as HostInstanceLike | null;
-  };
-
-  getComponentViewTag(): number {
-    return viewTagOf(this._childInstance) ?? -1;
-  }
-
-  /** Children with the ref-tracking wrapper applied. */
-  getMaybeWrappedChildren(): unknown {
-    return this.props.children;
-  }
-
-  getMaybeRefTrackedChild(): unknown {
-    return this.props.children;
-  }
-
-  setShouldAnimateExiting(): void {
-    // The child decides through `skipExiting`; nothing to do in the JS runtime.
-  }
-
-  componentWillUnmount(): void {
-    this._childInstance = null;
-  }
-
-  render(): unknown {
-    const React = getReact();
-    this._skipEnteringRef.current = this.props.skipEntering === true;
-    const Context = SkipEnteringContext as unknown as { Provider: unknown };
-    return React.createElement(
-      Context.Provider as never,
-      { value: this._skipEnteringRef as never },
-      this.props.children as never
-    ) as ReactElement;
-  }
+  const Context = SkipEnteringContext as unknown as { Provider: unknown };
+  return React.createElement(
+    Context.Provider as never,
+    { value: skipEnteringRef.current as never },
+    renderedChildren as never
+  ) as ReactElement;
 }
 
 /** Overrides the reduce-motion setting for its subtree. */

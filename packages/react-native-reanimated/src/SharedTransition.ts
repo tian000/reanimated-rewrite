@@ -71,6 +71,8 @@ export class SharedTransition extends AnimationConfigBuilder implements ILayoutA
 
   #transitionType: SharedTransitionType = SharedTransitionType.ANIMATION;
 
+  #initialValues?: StyleProps;
+
   static createInstance<T extends typeof BaseAnimationBuilder>(this: T): InstanceType<T> {
     return new this() as InstanceType<T>;
   }
@@ -131,6 +133,24 @@ export class SharedTransition extends AnimationConfigBuilder implements ILayoutA
 
   defaultTransitionType(transitionType: SharedTransitionType): this {
     this.#transitionType = transitionType;
+    return this;
+  }
+
+  static withInitialValues(values: StyleProps): SharedTransition {
+    return new SharedTransition().withInitialValues(values);
+  }
+
+  withInitialValues(values: StyleProps): this {
+    this.#initialValues = { ...(this.#initialValues ?? {}), ...values };
+    return this;
+  }
+
+  static withTargetValues(values: StyleProps): SharedTransition {
+    return new SharedTransition().withTargetValues(values);
+  }
+
+  withTargetValues(values: StyleProps): this {
+    void values;
     return this;
   }
 

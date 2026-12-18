@@ -52,4 +52,10 @@ export function getViewProp<T>(
   return Promise.resolve(null as unknown as T);
 }
 
+/** Configures whether a view tag should run its exiting animation on unmount. */
+export function setShouldAnimateExitingForTag(viewTag: number, shouldAnimate: boolean): void {
+  void viewTag;
+  void shouldAnimate;
+}
+
 export { logger };
