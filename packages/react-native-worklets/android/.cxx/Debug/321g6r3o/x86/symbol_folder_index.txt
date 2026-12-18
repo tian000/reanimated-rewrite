@@ -1,1 +1,0 @@
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/build/intermediates/cxx/Debug/321g6r3o/obj/x86

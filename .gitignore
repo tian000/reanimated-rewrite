@@ -12,3 +12,6 @@ device/app/ios/build/
 device/app/android/.gradle/
 device/app/android/build/
 device/app/android/app/build/
+
+# Android NDK CMake build cache
+.cxx/

@@ -1,6 +1,0 @@
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/arm64-v8a/CMakeFiles/rnreanimated.dir
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/arm64-v8a/CMakeFiles/edit_cache.dir
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/arm64-v8a/CMakeFiles/rebuild_cache.dir
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/arm64-v8a/reanimated_core_build/CMakeFiles/reanimated_core.dir
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/arm64-v8a/reanimated_core_build/CMakeFiles/edit_cache.dir
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/.cxx/Debug/20e3s2v6/arm64-v8a/reanimated_core_build/CMakeFiles/rebuild_cache.dir

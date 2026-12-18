@@ -1,8 +1,0 @@
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/ReactAndroid/ReactAndroidConfig.cmake
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/ReactAndroid/ReactAndroidConfigVersion.cmake
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/fbjni/fbjniConfig.cmake
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/fbjni/fbjniConfigVersion.cmake
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/hermes-engine/hermes-engineConfig.cmake
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/.cxx/Debug/321g6r3o/prefab/armeabi-v7a/prefab/lib/arm-linux-androideabi/cmake/hermes-engine/hermes-engineConfigVersion.cmake
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-worklets/android/CMakeLists.txt
-/Users/nudom/playground/reanimated-rewrite/packages/core/CMakeLists.txt

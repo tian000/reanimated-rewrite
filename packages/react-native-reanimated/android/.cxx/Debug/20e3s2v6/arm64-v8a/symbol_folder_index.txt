@@ -1,1 +1,0 @@
-/Users/nudom/playground/reanimated-rewrite/device/app/node_modules/react-native-reanimated/android/build/intermediates/cxx/Debug/20e3s2v6/obj/arm64-v8a
