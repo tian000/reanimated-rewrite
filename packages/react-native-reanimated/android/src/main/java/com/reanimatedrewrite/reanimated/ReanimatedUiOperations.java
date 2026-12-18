@@ -1,0 +1,241 @@
+package com.reanimatedrewrite.reanimated;
+
+import androidx.annotation.Nullable;
+import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.ReactApplicationContext;
+import com.facebook.react.bridge.UIManager;
+import com.facebook.react.bridge.WritableArray;
+import com.facebook.react.bridge.WritableMap;
+import com.facebook.react.uimanager.UIManagerHelper;
+import com.facebook.react.uimanager.common.UIManagerType;
+import java.util.Iterator;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * The Fabric view operations of the Reanimated module.
+ *
+ * <p>This is the Android end of the narrow {@code RNAdapter} boundary (P7): the native core never
+ * touches a view, it only describes what it wants ("apply these props to tag 42", "measure tag 42")
+ * and these methods perform it through the public {@code UIManager} API on the main thread.
+ *
+ * <p>All arguments cross the JNI boundary as primitives or as JSON, which keeps the native/Java
+ * contract small enough to be auditable. Every method is defensive: a context that is gone, a view
+ * that is gone, or a UI manager that cannot answer returns {@code false} instead of throwing.
+ */
+public final class ReanimatedUiOperations {
+  private static volatile ReactApplicationContext sContext = null;
+
+  private ReanimatedUiOperations() {}
+
+  static void attach(ReactApplicationContext context) {
+    sContext = context;
+  }
+
+  static void detach() {
+    sContext = null;
+  }
+
+  /** The Fabric UI manager, or null when this context has none (yet). */
+  @Nullable
+  private static UIManager uiManager() {
+    ReactApplicationContext context = sContext;
+    if (context == null) {
+      return null;
+    }
+    try {
+      return UIManagerHelper.getUIManager(context, UIManagerType.FABRIC);
+    } catch (RuntimeException error) {
+      return null;
+    }
+  }
+
+  /**
+   * Measures a view into {@code out} as {@code [x, y, width, height, pageX, pageY]}.
+   *
+   * <p>Fabric answers asynchronously, so this method hops to the UI thread and waits (bounded) for
+   * the callback: the published {@code measure()} API is synchronous and cannot return a promise.
+   */
+  public static boolean measure(int viewTag, double[] out) {
+    final UIManager uiManager = uiManager();
+    final ReactApplicationContext context = sContext;
+    if (uiManager == null || context == null || out == null || out.length < 6) {
+      return false;
+    }
+    try {
+      // Fabric delivers four dimensions. The measurement is queued to the UI thread
+      // (where the UIBlock runs) while the *calling* thread waits, so the UI thread is
+      // never the one blocking on the rendezvous.
+      final double[] delivered = new double[] {0, 0, 0, 0};
+      final java.util.concurrent.atomic.AtomicBoolean answered =
+          new java.util.concurrent.atomic.AtomicBoolean(false);
+      final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+      context.runOnUiQueueThread(
+          () -> {
+            try {
+              uiManager.measure(
+                  viewTag,
+                  (width, height, pageX, pageY) -> {
+                    delivered[0] = width;
+                    delivered[1] = height;
+                    delivered[2] = pageX;
+                    delivered[3] = pageY;
+                    answered.set(true);
+                    latch.countDown();
+                  });
+            } catch (RuntimeException error) {
+              latch.countDown();
+            }
+          });
+      if (!latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS) || !answered.get()) {
+        return false;
+      }
+      // Fabric reports the frame; x/y are the view's own origin, which the callback
+      // does not carry, so the frame is reported as the layout rect.
+      out[0] = 0.0;
+      out[1] = 0.0;
+      out[2] = delivered[0];
+      out[3] = delivered[1];
+      out[4] = delivered[2];
+      out[5] = delivered[3];
+      return true;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    } catch (RuntimeException error) {
+      return false;
+    }
+  }
+
+  /** Scrolls a scrollable view to {@code x}/{@code y}. */
+  public static boolean scrollTo(int viewTag, double x, double y, boolean animated) {
+    final UIManager uiManager = uiManager();
+    if (uiManager == null) {
+      return false;
+    }
+    try {
+      WritableArray args = Arguments.createArray();
+      args.pushDouble(x);
+      args.pushDouble(y);
+      args.pushBoolean(animated);
+      uiManager.dispatchCommand(viewTag, "scrollTo", args);
+      return true;
+    } catch (RuntimeException error) {
+      return false;
+    }
+  }
+
+  /** Dispatches a view command with JSON-encoded arguments. */
+  public static boolean dispatchCommand(int viewTag, String commandName, String argsJson) {
+    final UIManager uiManager = uiManager();
+    if (uiManager == null || commandName == null) {
+      return false;
+    }
+    try {
+      WritableArray args = toArray(argsJson == null ? "[]" : argsJson);
+      uiManager.dispatchCommand(viewTag, commandName, args);
+      return true;
+    } catch (RuntimeException error) {
+      return false;
+    }
+  }
+
+  /** Applies a JSON prop map to a view through the Fabric "synchronous update" path. */
+  public static boolean updateView(int viewTag, String propsJson) {
+    final UIManager uiManager = uiManager();
+    if (uiManager == null || propsJson == null) {
+      return false;
+    }
+    try {
+      WritableMap props = toMap(new JSONObject(propsJson));
+      // A Fabric view keeps its committed props; the overlay's values are written on
+      // top of them, which is what the settled-writeback rule of the core expects.
+      uiManager.synchronouslyUpdateViewOnUIThread(viewTag, props);
+      return true;
+    } catch (JSONException error) {
+      return false;
+    } catch (RuntimeException error) {
+      return false;
+    }
+  }
+
+  /** Removes a detached view (an exiting layout animation's last step). */
+  public static boolean removeView(int viewTag) {
+    final UIManager uiManager = uiManager();
+    if (uiManager == null) {
+      return false;
+    }
+    try {
+      uiManager.dispatchCommand(viewTag, "removeView", Arguments.createArray());
+      return true;
+    } catch (RuntimeException error) {
+      return false;
+    }
+  }
+
+  // --- JSON -> WritableMap / WritableArray ---------------------------------
+
+  private static WritableArray toArray(@Nullable String json) {
+    WritableArray array = Arguments.createArray();
+    if (json == null) {
+      return array;
+    }
+    try {
+      appendJsonArray(array, new JSONArray(json));
+    } catch (JSONException error) {
+      // A malformed document is reported by an empty array rather than a crash.
+    }
+    return array;
+  }
+
+  private static void appendJsonArray(WritableArray array, JSONArray json) throws JSONException {
+    for (int index = 0; index < json.length(); index += 1) {
+      Object value = json.get(index);
+      if (value instanceof Integer || value instanceof Long) {
+        array.pushInt(((Number) value).intValue());
+      } else if (value instanceof Number) {
+        array.pushDouble(((Number) value).doubleValue());
+      } else if (value instanceof Boolean) {
+        array.pushBoolean((Boolean) value);
+      } else if (value instanceof String) {
+        array.pushString((String) value);
+      } else if (value instanceof JSONArray) {
+        WritableArray nested = Arguments.createArray();
+        appendJsonArray(nested, (JSONArray) value);
+        array.pushArray(nested);
+      } else if (value instanceof JSONObject) {
+        array.pushMap(toMap((JSONObject) value));
+      } else {
+        array.pushNull();
+      }
+    }
+  }
+
+  private static WritableMap toMap(JSONObject json) throws JSONException {
+    WritableMap map = Arguments.createMap();
+    Iterator<String> keys = json.keys();
+    while (keys.hasNext()) {
+      String key = keys.next();
+      Object value = json.get(key);
+      if (value instanceof Integer || value instanceof Long) {
+        map.putInt(key, ((Number) value).intValue());
+      } else if (value instanceof Number) {
+        map.putDouble(key, ((Number) value).doubleValue());
+      } else if (value instanceof Boolean) {
+        map.putBoolean(key, (Boolean) value);
+      } else if (value instanceof String) {
+        map.putString(key, (String) value);
+      } else if (value instanceof JSONArray) {
+        WritableArray nested = Arguments.createArray();
+        appendJsonArray(nested, (JSONArray) value);
+        map.putArray(key, nested);
+      } else if (value instanceof JSONObject) {
+        map.putMap(key, toMap((JSONObject) value));
+      } else {
+        map.putNull(key);
+      }
+    }
+    return map;
+  }
+}

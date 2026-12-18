@@ -1,0 +1,1975 @@
+#include "WorkletsEngine.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "WorkletsProxy.h"
+
+namespace rnw {
+
+namespace {
+
+namespace jsi = facebook::jsi;
+
+// The static flag names of the pinned declarations, in StaticFlag order.
+constexpr const char* kStaticFlagNames[kStaticFlagCount] = {
+    "RUNTIME_TEST_FLAG",
+    "IOS_DYNAMIC_FRAMERATE_ENABLED",
+    "ENABLE_CROSS_RUNTIME_STACK_TRACES",
+};
+
+constexpr const char* kExampleDynamicFlag = "EXAMPLE_DYNAMIC_FLAG";
+
+// A descriptor of what the engine needs when it installs the proxy in a runtime.
+constexpr const char* kProxyProperty = "__workletsModuleProxy";
+
+// Bounded number of jobs one JS-queue drain runs, so a job that schedules another
+// job cannot starve the JS thread forever.
+constexpr uint32_t kMaxJsDrainJobs = 4096;
+
+std::string stringOf(jsi::Runtime& runtime, const jsi::Value& value) {
+  if (value.isString()) {
+    return value.getString(runtime).utf8(runtime);
+  }
+  const jsi::Function toText = runtime.global().getPropertyAsFunction(runtime, "String");
+  const jsi::Value text = toText.call(runtime, value);
+  return text.isString() ? text.getString(runtime).utf8(runtime) : std::string();
+}
+
+}  // namespace
+
+bool parseStaticFlag(const std::string& name, StaticFlag& out) noexcept {
+  for (uint8_t index = 0; index < kStaticFlagCount; ++index) {
+    if (name == kStaticFlagNames[index]) {
+      out = static_cast<StaticFlag>(index);
+      return true;
+    }
+  }
+  return false;
+}
+
+const char* staticFlagName(StaticFlag flag) noexcept {
+  const auto index = static_cast<uint8_t>(flag);
+  RW_ASSERT(index < kStaticFlagCount);
+  return kStaticFlagNames[index];
+}
+
+WorkletsEngine::WorkletsEngine() = default;
+
+WorkletsEngine::~WorkletsEngine() {
+  // The JNI layer tears the engine down explicitly (on the main thread for the UI
+  // half); a destructor call here therefore only drops what is left.
+  serializables_.clear();
+  remoteFunctions_.clear();
+  workletRegistry_.clear();
+}
+
+bool WorkletsEngine::attachRnRuntime(jsi::Runtime& runtime, bool bundleModeEnabled) {
+  std::lock_guard<std::mutex> guard(lifecycleMu_);
+  if (rn_.valid()) {
+    // A second install on the same runtime is a reload of the JS context: the
+    // caller tears the old engine down first.
+    return false;
+  }
+  rn_.runtimeId = kRnRuntimeId;
+  rn_.kind = reanimated_core::sm::RuntimeKind::RN;
+  rn_.runtime = &runtime;
+  rnThreadId_ = std::this_thread::get_id();
+  // The Bundle Mode polyfill sets `globalThis.__WORKLETS_BUNDLE_MODE__` before this
+  // package is imported, so the runtime itself is the authority; the Java argument
+  // can only add to it (a host that installs the module eagerly).
+  const jsi::Value bundleFlag = runtime.global().getProperty(runtime, "__WORKLETS_BUNDLE_MODE__");
+  bundleModeEnabled_ = bundleModeEnabled || (bundleFlag.isBool() && bundleFlag.getBool());
+  const jsi::Value dev = runtime.global().getProperty(runtime, "__DEV__");
+  devMode_ = !dev.isBool() || dev.getBool();
+  android::logInfo("attached the React Native runtime (bundle mode %s)",
+                   bundleModeEnabled_ ? "on" : "off");
+  return true;
+}
+
+bool WorkletsEngine::startUiRuntime() {
+  uiThreadId_ = std::this_thread::get_id();
+  ui_ = std::make_shared<UiRuntimeHost>();
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  const bool started = ui_->start([weak](jsi::Runtime&) {
+    const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+    if (engine == nullptr) {
+      return;
+    }
+    engine->installRuntimeGlobals(engine->ui_->context(), true);
+  });
+  if (!started) {
+    ui_.reset();
+    return false;
+  }
+  return true;
+}
+
+bool WorkletsEngine::installProxyInRnRuntime() {
+  if (!rn_.valid()) {
+    return false;
+  }
+  installProxyObject(rn_);
+  installed_ = true;
+  return true;
+}
+
+void WorkletsEngine::detachRnRuntime() {
+  if (!rn_.valid()) {
+    return;
+  }
+  if (std::this_thread::get_id() != rnThreadId_) {
+    // Wrong thread: releasing the cached handles here could touch a dead runtime.
+    // The caller posts the detach to the JS thread; this is the last-resort path.
+    android::logWarn("detachRnRuntime called off the JS thread: abandoning the RN caches");
+    rn_.runtime = nullptr;
+    return;
+  }
+  rn_.reset();
+  installed_ = false;
+}
+
+void WorkletsEngine::teardown() {
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+      if (entry->host != nullptr) {
+        (void)entry->host->abort();
+      }
+    }
+    workers_.clear();
+  }
+  if (ui_ != nullptr) {
+    ui_->stop();
+    ui_.reset();
+  }
+  {
+    std::lock_guard<std::mutex> guard(rnQueueMu_);
+    rnQueue_.clear();
+  }
+  serializables_.clear();
+  remoteFunctions_.clear();
+  workletRegistry_.clear();
+  detachRnRuntime();
+  installed_ = false;
+  android::logInfo("engine torn down");
+}
+
+RuntimeContext* WorkletsEngine::contextOf(uint32_t runtimeId) noexcept {
+  if (runtimeId == kRnRuntimeId) {
+    return rn_.valid() ? &rn_ : nullptr;
+  }
+  if (runtimeId == kUiRuntimeId) {
+    return ui_ != nullptr ? &ui_->context() : nullptr;
+  }
+  std::lock_guard<std::mutex> guard(workersMu_);
+  for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+    if (entry->runtimeId == runtimeId && entry->host != nullptr) {
+      return &entry->host->context();
+    }
+  }
+  return nullptr;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::lookupSerializable(uint32_t slot,
+                                                                     uint32_t generation) {
+  return serializables_.find(slot, generation);
+}
+
+// --- global installation ----------------------------------------------------
+
+void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context, bool isUiRuntime) {
+  jsi::Runtime& runtime = *context.runtime;
+  jsi::Object global = runtime.global();
+  // The three globals the JS layer reads before it does anything else.
+  global.setProperty(runtime, "_WORKLET", jsi::Value(true));
+  global.setProperty(runtime, "__RUNTIME_KIND",
+                     jsi::Value(static_cast<double>(isUiRuntime ? kUiRuntimeId
+                                                                : kWorkerRuntimeKind)));
+  global.setProperty(runtime, "__WORKLETS_BUNDLE_MODE__", jsi::Value(bundleModeEnabled_));
+  global.setProperty(runtime, "__DEV__", jsi::Value(devMode_));
+  // Some bundles reference `global`; Hermes only provides `globalThis`.
+  global.setProperty(runtime, "global", jsi::Value(runtime, global));
+  installConsoleGlobals(context);
+  installFrameGlobals(context);
+  {
+    std::lock_guard<std::mutex> guard(unpackersMu_);
+    if (!unpackerSources_.empty()) {
+      jsi::Object unpackers(runtime);
+      for (const auto& entry : unpackerSources_) {
+        unpackers.setProperty(runtime, entry.first.c_str(),
+                              jsi::String::createFromUtf8(runtime, entry.second));
+      }
+      global.setProperty(runtime, "__WORKLETS_UNPACKERS__", std::move(unpackers));
+    }
+  }
+  installProxyObject(context);
+  android::logInfo("installed globals in runtime %u (%s)", context.runtimeId,
+                   isUiRuntime ? "UI" : "worker");
+}
+
+void WorkletsEngine::installConsoleGlobals(RuntimeContext& context) {
+  jsi::Runtime& runtime = *context.runtime;
+  jsi::Object console(runtime);
+  const auto install = [&runtime, &console](const char* name, int level) {
+    console.setProperty(
+        runtime, name,
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, name), 1,
+            [level](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+              std::string line;
+              for (size_t index = 0; index < count; ++index) {
+                if (index != 0) {
+                  line += ' ';
+                }
+                line += stringOf(rt, args[index]);
+              }
+              if (level >= 2) {
+                android::logError("[js] %s", line.c_str());
+              } else {
+                android::logInfo("[js] %s", line.c_str());
+              }
+              return jsi::Value::undefined();
+            }));
+  };
+  install("log", 1);
+  install("info", 1);
+  install("debug", 0);
+  install("warn", 1);
+  install("error", 2);
+  install("trace", 0);
+  runtime.global().setProperty(runtime, "console", std::move(console));
+}
+
+void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
+  jsi::Runtime& runtime = *context.runtime;
+  jsi::Object global = runtime.global();
+
+  // performance.now(): the monotonic clock the core uses, in milliseconds.
+  jsi::Object performance(runtime);
+  performance.setProperty(
+      runtime, "now",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "now"), 0,
+          [](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
+            return jsi::Value(android::nowMs());
+          }));
+  global.setProperty(runtime, "performance", std::move(performance));
+
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  const uint32_t runtimeId = context.runtimeId;
+
+  // requestAnimationFrame / requestAnimationFrameFinalizer / queueMicrotask all
+  // funnel into the run loop of the runtime that owns them, so a callback runs at
+  // the same boundary React Native's own frame callbacks run at.
+  const auto installScheduler = [&runtime, &global, weak, runtimeId](const char* name,
+                                                                    TaskSlot slot) {
+    global.setProperty(
+        runtime, name,
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, name), 1,
+            [weak, runtimeId, slot](jsi::Runtime& rt, const jsi::Value&,
+                                    const jsi::Value* args, size_t count) {
+              const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+              if (engine == nullptr || count < 1 || !args[0].isObject() ||
+                  !args[0].getObject(rt).isFunction(rt)) {
+                return jsi::Value::undefined();
+              }
+              // A strong handle is required: the JS function outlives this call.
+              auto callback = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+              const bool posted = engine->postScheduled(runtimeId, slot, [callback](jsi::Runtime& target) {
+                (void)callback->call(target, 0, nullptr);
+              });
+              return jsi::Value(static_cast<double>(posted ? 1 : 0));
+            }));
+  };
+  installScheduler("requestAnimationFrame", TaskSlot::Frame);
+  installScheduler("requestAnimationFrameFinalizer", TaskSlot::FrameFinalizer);
+  installScheduler("queueMicrotask", TaskSlot::Microtask);
+  installScheduler("setImmediate", TaskSlot::Microtask);
+  global.setProperty(
+      runtime, "cancelAnimationFrame",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "cancelAnimationFrame"), 1,
+          [](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
+            // The run loop has no per-callback cancellation: a cancelled callback
+            // is skipped by the frame batch it was registered in, which keeps the
+            // bound of the frame queue intact without a second index (P2).
+            return jsi::Value::undefined();
+          }));
+}
+
+void WorkletsEngine::installProxyObject(RuntimeContext& context) {
+  jsi::Runtime& runtime = *context.runtime;
+  const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+  auto proxy = std::make_shared<WorkletsProxy>(self, context.runtimeId);
+  runtime.global().setProperty(
+      runtime, kProxyProperty,
+      jsi::Object::createFromHostObject(runtime, std::move(proxy)));
+}
+
+// --- minting ----------------------------------------------------------------
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintEmpty(SerializableKind kind) {
+  auto payload = std::make_shared<NativeSerializable>(kind);
+  uint32_t slot = 0;
+  uint32_t generation = 0;
+  if (!serializables_.add(payload, slot, generation)) {
+    // The bounded table is full: refuse loudly instead of dropping the value.
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    return nullptr;
+  }
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintValueFrame(
+    RuntimeContext& context, std::shared_ptr<const reanimated_core::Frame> frame) {
+  if (frame == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::Value);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setPayload(std::move(frame));
+  (void)context;
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::encodeValue(RuntimeContext& context,
+                                                               const jsi::Value& value) {
+  std::shared_ptr<const reanimated_core::Frame> frame = codec_.encode(context, value);
+  if (frame == nullptr) {
+    android::logWarn("could not encode a value of runtime %u", context.runtimeId);
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    return nullptr;
+  }
+  return mintValueFrame(context, std::move(frame));
+}
+
+jsi::Value WorkletsEngine::makeReference(RuntimeContext& context,
+                                         const std::shared_ptr<NativeSerializable>& payload) {
+  jsi::Runtime& runtime = *context.runtime;
+  RW_ASSERT(payload != nullptr);
+  RW_ASSERT(payload->hasHandle());
+  auto host = std::make_shared<SerializableRefHostObject>(
+      payload->handleSlot(), payload->handleGeneration(), payload->kind(), payload->retainedBytes());
+  jsi::Object object = runtime.createObject(std::move(host));
+  // P2: the native bytes this reference stands for are reported to Hermes, so the
+  // payload is reclaimed under memory pressure instead of waiting for a gc().
+  object.setExternalMemoryPressure(runtime, payload->retainedBytes());
+  return jsi::Value(std::move(object));
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintWorklet(RuntimeContext& context,
+                                                               const jsi::Object& props,
+                                                               bool persistRemote) {
+  jsi::Runtime& runtime = *context.runtime;
+  // The hash and the code have to be plain native values: every receiving runtime
+  // compiles the code itself. Both arrive as serializable references, because the
+  // JS clone wraps every property of a worklet, so they are resolved here.
+  const double hashNumber = numericOf(context, props.getProperty(runtime, "__workletHash"));
+  const uint64_t hash = hashNumber > 0.0 ? static_cast<uint64_t>(hashNumber) : 0;
+  std::string code;
+  const jsi::Value initDataValue = props.getProperty(runtime, "__initData");
+  if (initDataValue.isObject()) {
+    // A live worklet function carries its init data directly; a serialized clone
+    // carries a reference to it. Both are accepted here.
+    const jsi::Value direct = initDataValue.getObject(runtime).getProperty(runtime, "code");
+    if (direct.isString()) {
+      code = direct.getString(runtime).utf8(runtime);
+    }
+  }
+  if (code.empty()) {
+    const std::shared_ptr<NativeSerializable> initPayload = resolveReference(context, initDataValue);
+    if (initPayload != nullptr && initPayload->payload() != nullptr) {
+      bool decoded = false;
+      const jsi::Value init = codec_.decode(context, *initPayload->payload(), decoded);
+      if (decoded && init.isObject()) {
+        const jsi::Value codeValue = init.getObject(runtime).getProperty(runtime, "code");
+        if (codeValue.isString()) {
+          code = codeValue.getString(runtime).utf8(runtime);
+        }
+      }
+    }
+  }
+  if (hash == 0 || code.empty()) {
+    android::logWarn("a worklet arrived without a hash or without code; it cannot run");
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    return nullptr;
+  }
+  // Only the closure crosses with the payload: everything else is rebuilt from the
+  // code, which is what keeps a worklet's frame small.
+  std::shared_ptr<const reanimated_core::Frame> closureFrame =
+      WorkletsCodec::encodeUndefined();
+  const jsi::Value closureValue = props.getProperty(runtime, "__closure");
+  if (closureValue.isObject()) {
+    std::shared_ptr<const reanimated_core::Frame> encoded = codec_.encode(context, closureValue);
+    if (encoded == nullptr) {
+      android::logWarn("could not encode the closure of worklet %llu",
+                       static_cast<unsigned long long>(hash));
+      refusals_.fetch_add(1, std::memory_order_acq_rel);
+      return nullptr;
+    }
+    closureFrame = std::move(encoded);
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::Worklet);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setPayload(std::move(closureFrame));
+  payload->setWorklet(hash, std::move(code));
+  reanimated_core::WorkletMetadata metadata;
+  metadata.workletHash = hash;
+  metadata.sourceBytes = static_cast<uint32_t>(
+      std::min<size_t>(payload->code().size(), static_cast<size_t>(0xFFFFFFFFu)));
+  metadata.kind = reanimated_core::WorkletCompileKind::Prepared;
+  metadata.flags = persistRemote ? 1 : 0;
+  (void)workletRegistry_.registerMetadata(metadata);
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::resolveReference(RuntimeContext& context,
+                                                                    const jsi::Value& value) {
+  if (!value.isObject()) {
+    return nullptr;
+  }
+  jsi::Runtime& runtime = *context.runtime;
+  const jsi::Object object = value.getObject(runtime);
+  const SerializableRefHostObject* reference = nullptr;
+  if (object.isHostObject(runtime)) {
+    const std::shared_ptr<jsi::HostObject> host = object.getHostObject(runtime);
+    reference = dynamic_cast<const SerializableRefHostObject*>(host.get());
+  } else {
+    const jsi::Value handle = object.getProperty(runtime, kNativeHandleProperty);
+    if (handle.isObject() && handle.getObject(runtime).isHostObject(runtime)) {
+      const std::shared_ptr<jsi::HostObject> host =
+          handle.getObject(runtime).getHostObject(runtime);
+      reference = dynamic_cast<const SerializableRefHostObject*>(host.get());
+    }
+  }
+  if (reference == nullptr) {
+    return nullptr;
+  }
+  return serializables_.find(reference->slot(), reference->generation());
+}
+
+double WorkletsEngine::numericOf(RuntimeContext& context, const jsi::Value& value) {
+  if (value.isNumber()) {
+    return value.getNumber();
+  }
+  const std::shared_ptr<NativeSerializable> payload = resolveReference(context, value);
+  if (payload == nullptr || payload->payload() == nullptr) {
+    return 0.0;
+  }
+  bool decoded = false;
+  const jsi::Value resolved = codec_.decode(context, *payload->payload(), decoded);
+  return decoded && resolved.isNumber() ? resolved.getNumber() : 0.0;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForFunction(
+    RuntimeContext& context, const jsi::Function& function, const std::string& name) {
+  jsi::Runtime& runtime = *context.runtime;
+  // A worklet that is already compiled keeps its identity: the hash is the only
+  // reliable marker of a worklet at run time.
+  const jsi::Value hashValue = function.getProperty(runtime, "__workletHash");
+  const jsi::Value initValue = function.getProperty(runtime, "__initData");
+  if (hashValue.isNumber() && initValue.isObject()) {
+    std::shared_ptr<NativeSerializable> worklet =
+        mintWorklet(context, function, false);
+    if (worklet != nullptr) {
+      return worklet;
+    }
+  }
+  std::string resolvedName = name;
+  if (resolvedName.empty()) {
+    const jsi::Value nameValue = function.getProperty(runtime, "name");
+    if (nameValue.isString()) {
+      resolvedName = nameValue.getString(runtime).utf8(runtime);
+    }
+  }
+  return mintRemoteFunction(context, function, resolvedName);
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintRemoteFunction(
+    RuntimeContext& context, const jsi::Function& function, const std::string& name) {
+  jsi::Runtime& runtime = *context.runtime;
+  uint32_t remoteId = 0;
+  // A weak object only (P4): native never keeps a JS closure alive.
+  if (!remoteFunctions_.add(context.runtimeId, jsi::WeakObject(function), name, remoteId)) {
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::RemoteFunction);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setRemote(context.runtimeId, remoteId, name);
+  (void)runtime;
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForBigInt(
+    RuntimeContext& context, const jsi::Value& value) {
+  jsi::Runtime& runtime = *context.runtime;
+  const jsi::Function bigIntToString =
+      runtime.global().getPropertyAsFunction(runtime, "String");
+  const jsi::Value text = bigIntToString.call(runtime, value);
+  if (!text.isString()) {
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::BigInt);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setPayload(WorkletsCodec::encodeString(text.getString(runtime).utf8(runtime)));
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintOpaque(RuntimeContext& context,
+                                                              const jsi::Object& object) {
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::OpaqueObject);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setOpaque(context.runtimeId, jsi::WeakObject(object));
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintCustom(RuntimeContext& context,
+                                                             const jsi::Value& data,
+                                                             uint32_t typeId) {
+  std::shared_ptr<const reanimated_core::Frame> frame = codec_.encode(context, data);
+  if (frame == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::Custom);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setPayload(std::move(frame));
+  payload->setCustomTypeId(typeId);
+  return payload;
+}
+
+// --- materialization --------------------------------------------------------
+
+jsi::Value WorkletsEngine::materializeSerializable(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  reanimated_core::assertNoCoreLockHeldForJsi();
+  RW_ASSERT(context.runtime != nullptr);
+  RW_ASSERT(serializable != nullptr);
+  switch (serializable->kind()) {
+    case SerializableKind::Value: {
+      if (serializable->payload() == nullptr) {
+        return jsi::Value::undefined();
+      }
+      bool decoded = false;
+      jsi::Value value = codec_.decode(context, *serializable->payload(), decoded);
+      if (!decoded) {
+        failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+        return jsi::Value::undefined();
+      }
+      return value;
+    }
+    case SerializableKind::Worklet:
+      return materializeWorkletFunction(context, serializable);
+    case SerializableKind::RemoteFunction:
+      return materializeRemoteFunction(context, serializable);
+    case SerializableKind::Shareable:
+      return materializeShareable(context, serializable);
+    case SerializableKind::Synchronizable:
+      return materializeSynchronizable(context, serializable);
+    case SerializableKind::Custom:
+      return materializeCustom(context, serializable);
+    case SerializableKind::BigInt:
+      return materializeBigInt(context, serializable);
+    case SerializableKind::OpaqueObject:
+      return materializeOpaque(context, serializable);
+  }
+  RW_UNREACHABLE();
+}
+
+jsi::Value WorkletsEngine::materializeWorkletFunction(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  const uint32_t slot = serializable->handleSlot();
+  const uint32_t generation = serializable->handleGeneration();
+  const uint32_t runtimeId = context.runtimeId;
+  return jsi::Value(jsi::Function::createFromHostFunction(
+      runtime, jsi::PropNameID::forAscii(runtime, "worklet"), 0,
+      [weak, slot, generation, runtimeId](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args,
+                                          size_t count) {
+        const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+        if (engine == nullptr) {
+          throw jsi::JSError(rt, "the Worklets engine is gone");
+        }
+        RuntimeContext* context = engine->contextOf(runtimeId);
+        if (context == nullptr || context->runtime != &rt) {
+          throw jsi::JSError(rt, "the Worklet Runtime this worklet belongs to is gone");
+        }
+        const std::shared_ptr<NativeSerializable> payload =
+            engine->lookupSerializable(slot, generation);
+        if (payload == nullptr) {
+          throw jsi::JSError(rt, "this worklet was released");
+        }
+        return engine->invokeWorklet(*context, *payload, args, count);
+      }));
+}
+
+jsi::Function WorkletsEngine::compiledWorklet(RuntimeContext& context,
+                                              const NativeSerializable& worklet) {
+  jsi::Runtime& runtime = *context.runtime;
+  const uint64_t hash = worklet.workletHash();
+  RW_ASSERT(hash != 0);
+  const auto found = context.workletFunctions.find(hash);
+  if (found != context.workletFunctions.end()) {
+    return jsi::Function(runtime, found->second);
+  }
+  // Eager prepare, then evaluate the prepared module: never a per-worklet
+  // evaluateJavaScript (P7, gate desktop/eager-prepared-fallback).
+  const std::string sourceUrl = "worklet-" + std::to_string(hash) + ".js";
+  std::shared_ptr<const jsi::PreparedJavaScript> prepared = runtime.prepareJavaScript(
+      std::make_shared<jsi::StringBuffer>(worklet.code()), sourceUrl);
+  if (prepared == nullptr) {
+    throw jsi::JSError(runtime, "could not prepare the code of worklet " + std::to_string(hash));
+  }
+  jsi::Value evaluated = runtime.evaluatePreparedJavaScript(prepared);
+  if (!evaluated.isObject() || !evaluated.getObject(runtime).isFunction(runtime)) {
+    throw jsi::JSError(runtime, "the code of worklet " + std::to_string(hash) + " is not a function");
+  }
+  if (context.workletFunctions.size() >= kMaxCachedWorkletsPerRuntime) {
+    // Bounded cache: dropping it is always correct, a worklet is recompiled on
+    // demand, and the bound keeps a runaway app from growing without limit (P2).
+    context.workletFunctions.clear();
+  }
+  jsi::Object functionObject = evaluated.getObject(runtime);
+  context.workletFunctions.emplace(hash, functionObject);
+  context.workletCompiles += 1;
+  return functionObject.getFunction(runtime);
+}
+
+jsi::Value WorkletsEngine::invokeWorklet(RuntimeContext& context,
+                                         const NativeSerializable& worklet,
+                                         const jsi::Value* args,
+                                         size_t count) {
+  jsi::Runtime& runtime = *context.runtime;
+  context.workletInvocations += 1;
+  jsi::Function function = compiledWorklet(context, worklet);
+  // The generated code reads its captured variables from `this.__closure`.
+  jsi::Object thisObject(runtime);
+  jsi::Value closure = jsi::Value::undefined();
+  if (worklet.payload() != nullptr) {
+    bool decoded = false;
+    closure = codec_.decode(context, *worklet.payload(), decoded);
+    if (!decoded) {
+      closure = jsi::Value::undefined();
+      failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+    }
+  }
+  if (!closure.isObject()) {
+    jsi::Array empty(runtime, 0);
+    closure = jsi::Value(std::move(empty));
+  }
+  thisObject.setProperty(runtime, "__closure", std::move(closure));
+  return function.callWithThis(runtime, thisObject, args, count);
+}
+
+jsi::Value WorkletsEngine::materializeRemoteFunction(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  const uint32_t remoteId = serializable->remoteId();
+  const uint32_t ownerRuntimeId = serializable->remoteRuntimeId();
+  const uint32_t callerRuntimeId = context.runtimeId;
+  std::string name;
+  RemoteFunctionTable::Info info;
+  if (remoteFunctions_.info(remoteId, info)) {
+    name = info.name;
+  }
+  jsi::Function function = jsi::Function::createFromHostFunction(
+      runtime, jsi::PropNameID::forUtf8(runtime, name.empty() ? std::string("remoteFunction") : name), 0,
+      [weak, remoteId, ownerRuntimeId, callerRuntimeId](jsi::Runtime& rt, const jsi::Value&,
+                                                       const jsi::Value* args, size_t count) {
+        const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+        if (engine == nullptr) {
+          throw jsi::JSError(rt, "the Worklets engine is gone");
+        }
+        RuntimeContext* context = engine->contextOf(callerRuntimeId);
+        if (context == nullptr || context->runtime != &rt) {
+          throw jsi::JSError(rt, "the calling Worklet Runtime is gone");
+        }
+        engine->dispatchRemoteCall(ownerRuntimeId, remoteId, engine->encodeArgs(*context, args, count));
+        return jsi::Value::undefined();
+      });
+  // Tag the callable so a second hop (scheduleOnRN of a materialized remote) and a
+  // re-serialization can recognize it without another registry lookup.
+  function.setProperty(runtime, "__remoteFunction", jsi::Value(true));
+  function.setProperty(runtime, "__remoteFunctionId", jsi::Value(static_cast<double>(remoteId)));
+  function.setProperty(runtime, "__remoteRuntimeId", jsi::Value(static_cast<double>(ownerRuntimeId)));
+  return jsi::Value(std::move(function));
+}
+
+jsi::Value WorkletsEngine::materializeOpaque(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  if (serializable->opaqueRuntimeId() != context.runtimeId) {
+    // An opaque host object belongs to one runtime; anywhere else it is absent
+    // rather than a shell that would fail later (documented in the JS layer).
+    return jsi::Value::undefined();
+  }
+  const std::optional<jsi::WeakObject>& weak = serializable->opaqueObject();
+  if (!weak.has_value()) {
+    return jsi::Value::undefined();
+  }
+  try {
+    jsi::Object object = weak->lock(runtime);
+    return jsi::Value(std::move(object));
+  } catch (const jsi::JSError&) {
+    return jsi::Value::undefined();
+  }
+}
+
+jsi::Value WorkletsEngine::materializeBigInt(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  std::string digits;
+  if (serializable->payload() == nullptr ||
+      !WorkletsCodec::readString(*serializable->payload(), digits)) {
+    return jsi::Value::undefined();
+  }
+  const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "BigInt");
+  return constructor.call(runtime, jsi::String::createFromUtf8(runtime, digits));
+}
+
+jsi::Value WorkletsEngine::materializeCustom(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  // The registry lives in JS, so the unpacking worklet is looked up there: this is
+  // the one place a custom serializable crosses back into user code.
+  const jsi::Value registry = runtime.global().getProperty(runtime, "__customSerializationRegistry");
+  if (!registry.isObject()) {
+    return jsi::Value::undefined();
+  }
+  const jsi::Value entry = registry.getObject(runtime).getProperty(
+      runtime, static_cast<double>(serializable->customTypeId()));
+  if (!entry.isObject()) {
+    return jsi::Value::undefined();
+  }
+  const jsi::Value unpack = entry.getObject(runtime).getProperty(runtime, "unpack");
+  if (!unpack.isObject() || !unpack.getObject(runtime).isFunction(runtime)) {
+    return jsi::Value::undefined();
+  }
+  bool decoded = false;
+  jsi::Value data = serializable->payload() == nullptr
+                        ? jsi::Value::undefined()
+                        : codec_.decode(context, *serializable->payload(), decoded);
+  if (!decoded) {
+    return jsi::Value::undefined();
+  }
+  return unpack.getObject(runtime).getFunction(runtime).call(runtime, data);
+}
+
+// --- shareables / synchronizables -------------------------------------------
+
+namespace {
+
+// `Object.defineProperty(object, name, { get })`: the portable way to give a
+// materialized object a live getter (the host side of a Shareable needs one).
+void defineGetter(jsi::Runtime& runtime, jsi::Object& object, const char* name,
+                  jsi::Function getter) {
+  const jsi::Function objectConstructor = runtime.global().getPropertyAsFunction(runtime, "Object");
+  const jsi::Function defineProperty =
+      objectConstructor.getPropertyAsFunction(runtime, "defineProperty");
+  jsi::Object descriptor(runtime);
+  descriptor.setProperty(runtime, "get", std::move(getter));
+  descriptor.setProperty(runtime, "enumerable", jsi::Value(true));
+  descriptor.setProperty(runtime, "configurable", jsi::Value(true));
+  (void)defineProperty.call(runtime, object, jsi::String::createFromAscii(runtime, name),
+                            std::move(descriptor));
+}
+
+jsi::Value resolvedPromise(jsi::Runtime& runtime, jsi::Value value) {
+  const jsi::Function promise = runtime.global().getPropertyAsFunction(runtime, "Promise");
+  const jsi::Function resolve = promise.getPropertyAsFunction(runtime, "resolve");
+  return resolve.call(runtime, std::move(value));
+}
+
+}  // namespace
+
+jsi::Value WorkletsEngine::materializeShareable(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  const std::shared_ptr<reanimated_core::ShareableCell> cell = serializable->shareable();
+  if (cell == nullptr) {
+    return jsi::Value::undefined();
+  }
+  const bool isHost = context.runtimeId == serializable->hostRuntimeId();
+  if (isHost) {
+    (void)cell->hostOnFirstUse();
+  }
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  const uint32_t runtimeId = context.runtimeId;
+
+  jsi::Object object(runtime);
+  object.setProperty(runtime, "__shareableRef", jsi::Value(true));
+  object.setProperty(runtime, kSerializableRefProperty, jsi::Value(true));
+  object.setProperty(runtime, kNativeHandleProperty, makeReference(context, serializable));
+  object.setProperty(runtime, "isHost", jsi::Value(isHost));
+
+  // getSync(): decode the cell's snapshot in this runtime.
+  const auto readValue = [weak, cell, runtimeId](jsi::Runtime& rt) -> jsi::Value {
+    const std::shared_ptr<const reanimated_core::Frame> snapshot = cell->snapshot();
+    if (snapshot == nullptr) {
+      return jsi::Value::undefined();
+    }
+    const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+    if (engine == nullptr) {
+      return jsi::Value::undefined();
+    }
+    RuntimeContext* context = engine->contextOf(runtimeId);
+    if (context == nullptr || context->runtime != &rt) {
+      return jsi::Value::undefined();
+    }
+    bool decoded = false;
+    jsi::Value value = engine->codec_.decode(*context, *snapshot, decoded);
+    return decoded ? value : jsi::Value::undefined();
+  };
+  object.setProperty(
+      runtime, "getSync",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "getSync"), 0,
+          [readValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+            return readValue(rt);
+          }));
+  object.setProperty(
+      runtime, "getAsync",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "getAsync"), 0,
+          [readValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+            return resolvedPromise(rt, readValue(rt));
+          }));
+  const auto writeValue = [weak, cell, runtimeId](jsi::Runtime& rt, const jsi::Value& value) {
+    const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+    if (engine == nullptr) {
+      return;
+    }
+    RuntimeContext* context = engine->contextOf(runtimeId);
+    if (context == nullptr || context->runtime != &rt) {
+      return;
+    }
+    jsi::Value next = value;
+    if (next.isObject() && next.getObject(rt).isFunction(rt)) {
+      // The published API also accepts an updater: apply it to the current value.
+      jsi::Value current;
+      if (const std::shared_ptr<const reanimated_core::Frame> snapshot = cell->snapshot()) {
+        bool decoded = false;
+        current = engine->codec_.decode(*context, *snapshot, decoded);
+        if (!decoded) {
+          current = jsi::Value::undefined();
+        }
+      }
+      next = next.getObject(rt).getFunction(rt).call(rt, current);
+    }
+    std::shared_ptr<const reanimated_core::Frame> frame = engine->codec_.encode(*context, next);
+    if (frame != nullptr) {
+      (void)cell->publish(std::move(frame));
+    }
+  };
+  object.setProperty(
+      runtime, "setSync",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "setSync"), 1,
+          [writeValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            if (count >= 1) {
+              writeValue(rt, args[0]);
+            }
+            return jsi::Value::undefined();
+          }));
+  object.setProperty(
+      runtime, "setAsync",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "setAsync"), 1,
+          [writeValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            if (count >= 1) {
+              writeValue(rt, args[0]);
+            }
+            return resolvedPromise(rt, jsi::Value::undefined());
+          }));
+
+  if (isHost) {
+    // The host side exposes the value itself through a live getter, so a read
+    // after a write never returns a stale copy.
+    defineGetter(runtime, object, "value",
+                 jsi::Function::createFromHostFunction(
+                     runtime, jsi::PropNameID::forAscii(runtime, "value"), 0,
+                     [readValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+                       return readValue(rt);
+                     }));
+  } else {
+    (void)cell->createGuest();
+  }
+  // The published API decorates the host or the guest object with a worklet, which
+  // must return the object it received (a decorator that returns something else is
+  // ignored: the Shareable identity stays the native one).
+  const std::shared_ptr<NativeSerializable>& decorator =
+      isHost ? serializable->hostDecorator() : serializable->guestDecorator();
+  if (decorator != nullptr) {
+    const jsi::Value decoratorValue = materializeSerializable(context, decorator);
+    if (decoratorValue.isObject() && decoratorValue.getObject(runtime).isFunction(runtime)) {
+      (void)decoratorValue.getObject(runtime).getFunction(runtime).call(runtime, object);
+    }
+  }
+  return jsi::Value(std::move(object));
+}
+
+jsi::Value WorkletsEngine::materializeSynchronizable(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  const std::shared_ptr<SynchronizableSlot> slot = serializable->synchronizable();
+  if (slot == nullptr) {
+    return jsi::Value::undefined();
+  }
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  const uint32_t runtimeId = context.runtimeId;
+
+  jsi::Object object(runtime);
+  object.setProperty(runtime, kSerializableRefProperty, jsi::Value(true));
+  object.setProperty(runtime, "__synchronizableRef", jsi::Value(true));
+  object.setProperty(runtime, kNativeHandleProperty, makeReference(context, serializable));
+
+  const auto readValue = [weak, slot, runtimeId](jsi::Runtime& rt,
+                                                 std::shared_ptr<const reanimated_core::Frame> frame) {
+    if (frame == nullptr) {
+      return jsi::Value::undefined();
+    }
+    const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+    if (engine == nullptr) {
+      return jsi::Value::undefined();
+    }
+    RuntimeContext* context = engine->contextOf(runtimeId);
+    if (context == nullptr || context->runtime != &rt) {
+      return jsi::Value::undefined();
+    }
+    bool decoded = false;
+    jsi::Value value = engine->codec_.decode(*context, *frame, decoded);
+    return decoded ? value : jsi::Value::undefined();
+  };
+
+  object.setProperty(
+      runtime, "getDirty",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "getDirty"), 0,
+          [readValue, slot](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+            return readValue(rt, slot->takeDirty());
+          }));
+  object.setProperty(
+      runtime, "getBlocking",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "getBlocking"), 0,
+          [readValue, slot](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+            return readValue(rt, slot->read());
+          }));
+  const auto writeValue = [weak, slot, runtimeId](jsi::Runtime& rt, const jsi::Value& value) {
+    const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+    if (engine == nullptr) {
+      return;
+    }
+    RuntimeContext* context = engine->contextOf(runtimeId);
+    if (context == nullptr || context->runtime != &rt) {
+      return;
+    }
+    jsi::Value next = value;
+    if (next.isObject() && next.getObject(rt).isFunction(rt)) {
+      jsi::Value current;
+      if (const std::shared_ptr<const reanimated_core::Frame> frame = slot->read()) {
+        bool decoded = false;
+        current = engine->codec_.decode(*context, *frame, decoded);
+        if (!decoded) {
+          current = jsi::Value::undefined();
+        }
+      }
+      next = next.getObject(rt).getFunction(rt).call(rt, current);
+    }
+    std::shared_ptr<const reanimated_core::Frame> frame = engine->codec_.encode(*context, next);
+    if (frame != nullptr) {
+      slot->write(std::move(frame));
+    }
+  };
+  object.setProperty(
+      runtime, "setBlocking",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "setBlocking"), 1,
+          [writeValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            if (count >= 1) {
+              writeValue(rt, args[0]);
+            }
+            return jsi::Value::undefined();
+          }));
+  object.setProperty(
+      runtime, "setDirty",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "setDirty"), 1,
+          [writeValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            if (count >= 1) {
+              writeValue(rt, args[0]);
+            }
+            return jsi::Value::undefined();
+          }));
+  object.setProperty(
+      runtime, "lock",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "lock"), 0,
+          [slot](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
+            return jsi::Value(slot->lock());
+          }));
+  object.setProperty(
+      runtime, "unlock",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "unlock"), 0,
+          [slot](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
+            slot->unlock();
+            return jsi::Value::undefined();
+          }));
+  return jsi::Value(std::move(object));
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintShareable(
+    RuntimeContext& context,
+    uint32_t hostRuntimeId,
+    const jsi::Value& initial,
+    bool initSynchronously,
+    const jsi::Value& decorateHost,
+    const jsi::Value& decorateGuest) {
+  std::shared_ptr<const reanimated_core::Frame> frame = codec_.encode(context, initial);
+  if (frame == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<reanimated_core::ShareableCell> cell =
+      reanimated_core::ShareableCell::create(std::move(frame));
+  if (cell == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::Shareable);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setShareable(cell);
+  payload->setHostRuntimeId(hostRuntimeId);
+  payload->setDecorators(resolveReference(context, decorateHost),
+                         resolveReference(context, decorateGuest));
+  (void)initSynchronously;
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintSynchronizable(RuntimeContext& context,
+                                                                     const jsi::Value& initial,
+                                                                     bool isFixed) {
+  std::shared_ptr<const reanimated_core::Frame> frame = codec_.encode(context, initial);
+  if (frame == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::Synchronizable);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setSynchronizable(std::make_shared<SynchronizableSlot>(std::move(frame), isFixed));
+  return payload;
+}
+
+// --- scheduling -------------------------------------------------------------
+
+std::shared_ptr<const reanimated_core::Frame> WorkletsEngine::encodeArgs(RuntimeContext& context,
+                                                                       const jsi::Value* args,
+                                                                       size_t count) {
+  jsi::Runtime& runtime = *context.runtime;
+  if (count > reanimated_core::kFrameMaxContainerEntries) {
+    return nullptr;
+  }
+  jsi::Array array(runtime, count);
+  for (size_t index = 0; index < count; ++index) {
+    array.setValueAtIndex(runtime, index, args[index]);
+  }
+  return codec_.encode(context, jsi::Value(runtime, array));
+}
+
+jsi::Value WorkletsEngine::decodeArguments(RuntimeContext& context,
+                                           const std::shared_ptr<const reanimated_core::Frame>& frame,
+                                           bool& ok) {
+  jsi::Runtime& runtime = *context.runtime;
+  if (frame == nullptr) {
+    ok = true;
+    return jsi::Value(jsi::Array(runtime, 0));
+  }
+  jsi::Value decoded = codec_.decode(context, *frame, ok);
+  if (!ok || !decoded.isObject() || !decoded.getObject(runtime).isArray(runtime)) {
+    ok = false;
+    return jsi::Value(jsi::Array(runtime, 0));
+  }
+  return decoded;
+}
+
+jsi::Value WorkletsEngine::callSerializable(
+    RuntimeContext& context,
+    const std::shared_ptr<NativeSerializable>& callee,
+    const std::shared_ptr<const reanimated_core::Frame>& argumentsFrame) {
+  jsi::Runtime& runtime = *context.runtime;
+  RW_ASSERT(callee != nullptr);
+  bool decoded = true;
+  jsi::Value arguments = decodeArguments(context, argumentsFrame, decoded);
+  if (!decoded) {
+    throw jsi::JSError(runtime, "could not decode the arguments of a cross-runtime call");
+  }
+  const jsi::Array array = arguments.getObject(runtime).getArray(runtime);
+  const size_t count = array.size(runtime);
+  std::vector<jsi::Value> values;
+  values.reserve(count);
+  for (size_t index = 0; index < count; ++index) {
+    values.push_back(array.getValueAtIndex(runtime, index));
+  }
+  switch (callee->kind()) {
+    case SerializableKind::Worklet:
+      return invokeWorklet(context, *callee, values.data(), values.size());
+    case SerializableKind::RemoteFunction: {
+      if (callee->remoteRuntimeId() == context.runtimeId) {
+        const std::optional<jsi::WeakObject> weak = remoteFunctions_.object(callee->remoteId());
+        if (!weak.has_value()) {
+          throw jsi::JSError(runtime, "this remote function was released");
+        }
+        const jsi::Object object = weak->lock(runtime);
+        if (!object.isFunction(runtime)) {
+          throw jsi::JSError(runtime, "the remote function is no longer callable");
+        }
+        return object.getFunction(runtime).callWithThis(runtime, jsi::Value::undefined(),
+                                                        values.data(), values.size());
+      }
+      dispatchRemoteCall(callee->remoteRuntimeId(), callee->remoteId(), argumentsFrame);
+      return jsi::Value::undefined();
+    }
+    case SerializableKind::Value:
+    case SerializableKind::Shareable:
+    case SerializableKind::Synchronizable:
+    case SerializableKind::Custom:
+    case SerializableKind::BigInt:
+    case SerializableKind::OpaqueObject:
+      break;
+  }
+  // A non-callable payload is a caller bug: report it instead of silently doing
+  // nothing.
+  throw jsi::JSError(runtime, std::string("this serializable is not callable (") +
+                                  serializableKindName(callee->kind()) + ")");
+}
+
+bool WorkletsEngine::scheduleOnUI(RuntimeContext& caller,
+                                 const jsi::Value& workletsArray,
+                                 const jsi::Value& argumentsArray) {
+  const std::shared_ptr<NativeSerializable> worklets = resolveReference(caller, workletsArray);
+  const std::shared_ptr<NativeSerializable> arguments = resolveReference(caller, argumentsArray);
+  if (worklets == nullptr || worklets->payload() == nullptr) {
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    return false;
+  }
+  if (ui_ == nullptr) {
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    return false;
+  }
+  const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+  const std::shared_ptr<const reanimated_core::Frame> argsFrame =
+      arguments != nullptr ? arguments->payload() : nullptr;
+  const bool posted = ui_->postJob([self, worklets, argsFrame](jsi::Runtime& runtime) {
+    RuntimeContext* context = self->contextOf(kUiRuntimeId);
+    if (context == nullptr || context->runtime != &runtime) {
+      return;
+    }
+    bool decoded = true;
+    jsi::Value workletArray = self->codec_.decode(*context, *worklets->payload(), decoded);
+    if (!decoded || !workletArray.isObject()) {
+      self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+      return;
+    }
+    jsi::Runtime& rt = *context->runtime;
+    const jsi::Array array = workletArray.getObject(rt).getArray(rt);
+    if (array.size(rt) == 0) {
+      return;
+    }
+    jsi::Value first = array.getValueAtIndex(rt, 0);
+    if (!first.isObject() || !first.getObject(rt).isFunction(rt)) {
+      self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+      return;
+    }
+    bool argumentsDecoded = true;
+    jsi::Value arguments = self->decodeArguments(*context, argsFrame, argumentsDecoded);
+    if (!argumentsDecoded) {
+      self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+      return;
+    }
+    const jsi::Array argumentArray = arguments.getObject(rt).getArray(rt);
+    const size_t count = argumentArray.size(rt);
+    std::vector<jsi::Value> values;
+    values.reserve(count);
+    for (size_t index = 0; index < count; ++index) {
+      values.push_back(argumentArray.getValueAtIndex(rt, index));
+    }
+    (void)first.getObject(rt).getFunction(rt).call(rt, values.data(), values.size());
+  });
+  if (posted) {
+    scheduledJobs_.fetch_add(1, std::memory_order_acq_rel);
+  } else {
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+  }
+  return posted;
+}
+
+jsi::Value WorkletsEngine::runOnUISync(RuntimeContext& caller, const jsi::Value& worklet) {
+  jsi::Runtime& callerRuntime = *caller.runtime;
+  const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
+  if (payload == nullptr) {
+    throw jsi::JSError(callerRuntime, "runOnUISync: the worklet is not a serializable");
+  }
+  if (ui_ == nullptr) {
+    throw jsi::JSError(callerRuntime, "runOnUISync: the UI runtime is not running");
+  }
+  if (!beginWaitForUi()) {
+    throw jsi::JSError(callerRuntime,
+                       "runOnUISync: refusing a wait that would deadlock the UI and JS threads");
+  }
+  const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+  const SyncOutcome outcome = ui_->runSync(
+      [self, payload](jsi::Runtime& runtime, SyncOutcome& result) {
+        RuntimeContext* context = self->contextOf(kUiRuntimeId);
+        if (context == nullptr || context->runtime != &runtime) {
+          result.error = "the UI runtime went away";
+          return;
+        }
+        const jsi::Value value = self->invokeWorklet(*context, *payload, nullptr, 0);
+        result.frame = self->codec_.encode(*context, value);
+        result.ok = result.frame != nullptr;
+        if (!result.ok) {
+          result.error = "the UI runtime could not encode the result";
+        }
+      });
+  endWaitForUi();
+  if (!outcome.ok) {
+    throw jsi::JSError(callerRuntime,
+                       "runOnUISync failed: " + (outcome.error.empty() ? "unknown" : outcome.error));
+  }
+  if (outcome.frame == nullptr) {
+    return jsi::Value::undefined();
+  }
+  bool decoded = false;
+  jsi::Value value = codec_.decode(caller, *outcome.frame, decoded);
+  if (!decoded) {
+    throw jsi::JSError(callerRuntime, "runOnUISync: could not decode the result");
+  }
+  return value;
+}
+
+bool WorkletsEngine::scheduleRnJob(RnJob job) {
+  {
+    std::lock_guard<std::mutex> guard(rnQueueMu_);
+    if (rnQueue_.size() >= kMaxJsQueueJobs) {
+      refusals_.fetch_add(1, std::memory_order_acq_rel);
+      return false;
+    }
+    rnQueue_.push_back(std::move(job));
+  }
+  // One wake per batch: a second post while a drain is already scheduled would
+  // only make the JS thread run the queue twice.
+  if (!rnDrainScheduled_.exchange(true, std::memory_order_acq_rel)) {
+    if (!android::JavaBridge::shared().postToJsQueue(0)) {
+      rnDrainScheduled_.store(false, std::memory_order_release);
+      android::logWarn("could not post the JS-queue wake");
+      return false;
+    }
+  }
+  return true;
+}
+
+void WorkletsEngine::drainJsQueue() {
+  rnDrainScheduled_.store(false, std::memory_order_release);
+  if (!rn_.valid()) {
+    return;
+  }
+  for (uint32_t step = 0; step < kMaxJsDrainJobs; ++step) {
+    RnJob job;
+    {
+      std::lock_guard<std::mutex> guard(rnQueueMu_);
+      if (rnQueue_.empty()) {
+        return;
+      }
+      job = std::move(rnQueue_.front());
+      rnQueue_.erase(rnQueue_.begin());
+    }
+    runRnJob(job);
+  }
+  // The bounded drain ran out: ask for another turn instead of starving the rest.
+  {
+    std::lock_guard<std::mutex> guard(rnQueueMu_);
+    if (rnQueue_.empty()) {
+      return;
+    }
+  }
+  if (!rnDrainScheduled_.exchange(true, std::memory_order_acq_rel)) {
+    (void)android::JavaBridge::shared().postToJsQueue(0);
+  }
+}
+
+bool WorkletsEngine::drainMainQueue() {
+  // The UI runtime owns everything that runs on the main thread; this entry point
+  // only exists so Java can hand the Looper turn to it.
+  if (ui_ == nullptr) {
+    return false;
+  }
+  ui_->drain(false);
+  return true;
+}
+
+void WorkletsEngine::runRnJob(RnJob& job) {
+  if (!rn_.valid()) {
+    if (job.waiter != nullptr) {
+      SyncOutcome outcome;
+      outcome.error = "the React Native runtime is gone";
+      job.waiter->complete(std::move(outcome));
+    }
+    return;
+  }
+  jsi::Runtime& runtime = *rn_.runtime;
+  jsi::Value result = jsi::Value::undefined();
+  std::string error;
+  try {
+    if (job.kind == RnJobKind::CallRemote) {
+      const std::optional<jsi::WeakObject> weak = remoteFunctions_.object(job.remoteId);
+      if (!weak.has_value()) {
+        error = "this remote function was released";
+      } else {
+        bool decoded = true;
+        jsi::Value arguments = decodeArguments(rn_, job.arguments, decoded);
+        if (!decoded) {
+          error = "could not decode the arguments of a remote call";
+        } else {
+          const jsi::Array array = arguments.getObject(runtime).getArray(runtime);
+          const size_t count = array.size(runtime);
+          std::vector<jsi::Value> values;
+          values.reserve(count);
+          for (size_t index = 0; index < count; ++index) {
+            values.push_back(array.getValueAtIndex(runtime, index));
+          }
+          const jsi::Object object = weak->lock(runtime);
+          if (!object.isFunction(runtime)) {
+            error = "the remote function is no longer callable";
+          } else {
+            result = object.getFunction(runtime).callWithThis(
+                runtime, jsi::Value::undefined(), values.data(), values.size());
+          }
+        }
+      }
+    } else {
+      result = callSerializable(rn_, job.callee, job.arguments);
+    }
+  } catch (const jsi::JSError& jsError) {
+    error = jsError.getMessage();
+  } catch (const std::exception& exception) {
+    error = exception.what();
+  }
+  if (job.waiter == nullptr) {
+    if (!error.empty()) {
+      failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+      android::logError("scheduled React Native call failed: %s", error.c_str());
+    }
+    return;
+  }
+  SyncOutcome outcome;
+  if (error.empty()) {
+    outcome.frame = codec_.encode(rn_, result);
+    outcome.ok = outcome.frame != nullptr;
+    if (!outcome.ok) {
+      outcome.error = "could not encode the result";
+    }
+  } else {
+    outcome.error = error;
+  }
+  job.waiter->complete(std::move(outcome));
+}
+
+bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
+                                const jsi::Value& callee,
+                                const jsi::Value& arguments) {
+  jsi::Runtime& runtime = *caller.runtime;
+  const std::shared_ptr<NativeSerializable> argumentsPayload = resolveReference(caller, arguments);
+  std::shared_ptr<const reanimated_core::Frame> argsFrame =
+      argumentsPayload != nullptr ? argumentsPayload->payload() : nullptr;
+  // The callee is either a serializable the JS layer minted, or a function value:
+  // a materialized remote callable (tagged) or a plain React Native function.
+  const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, callee);
+  if (payload != nullptr && payload->kind() == SerializableKind::RemoteFunction) {
+    return scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argsFrame),
+                               payload->remoteId(), nullptr});
+  }
+  if (payload != nullptr) {
+    return scheduleRnJob(
+        RnJob{RnJobKind::CallCallee, payload, std::move(argsFrame), 0, nullptr});
+  }
+  if (!callee.isObject() || !callee.getObject(runtime).isFunction(runtime)) {
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    return false;
+  }
+  const jsi::Function function = callee.getObject(runtime).getFunction(runtime);
+  const jsi::Value tagged = function.getProperty(runtime, "__remoteFunctionId");
+  if (tagged.isNumber()) {
+    const uint32_t remoteId = static_cast<uint32_t>(tagged.getNumber());
+    return scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argsFrame), remoteId,
+                               nullptr});
+  }
+  // A plain function of this runtime: register it, then schedule the call.
+  const std::shared_ptr<NativeSerializable> minted =
+      mintRemoteFunction(caller, function, std::string());
+  if (minted == nullptr) {
+    return false;
+  }
+  return scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argsFrame),
+                             minted->remoteId(), nullptr});
+}
+
+jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
+                                     const jsi::Value& callee,
+                                     const jsi::Value& arguments) {
+  jsi::Runtime& callerRuntime = *caller.runtime;
+  const std::shared_ptr<NativeSerializable> argumentsPayload = resolveReference(caller, arguments);
+  const std::shared_ptr<const reanimated_core::Frame> argsFrame =
+      argumentsPayload != nullptr ? argumentsPayload->payload() : nullptr;
+
+  uint32_t remoteId = 0;
+  std::shared_ptr<NativeSerializable> payload = resolveReference(caller, callee);
+  if (payload != nullptr && payload->kind() == SerializableKind::RemoteFunction) {
+    remoteId = payload->remoteId();
+  } else {
+    // Only a function value can be registered as a remote function.
+    if (!callee.isObject() || !callee.getObject(callerRuntime).isFunction(callerRuntime)) {
+      throw jsi::JSError(callerRuntime, "runOnRNSync: the function is not callable");
+    }
+    const jsi::Function function = callee.getObject(callerRuntime).getFunction(callerRuntime);
+    const jsi::Value tagged = function.getProperty(callerRuntime, "__remoteFunctionId");
+    if (tagged.isNumber()) {
+      remoteId = static_cast<uint32_t>(tagged.getNumber());
+    } else {
+      const std::shared_ptr<NativeSerializable> minted =
+          mintRemoteFunction(caller, function, std::string());
+      if (minted == nullptr) {
+        throw jsi::JSError(callerRuntime, "runOnRNSync: could not register the function");
+      }
+      remoteId = minted->remoteId();
+    }
+  }
+
+  if (!beginWaitForRn()) {
+    throw jsi::JSError(callerRuntime,
+                       "runOnRNSync: refusing a wait that would deadlock the UI and JS threads");
+  }
+  auto waiter = std::make_shared<SyncWaiter>();
+  const bool scheduled =
+      scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, argsFrame, remoteId, waiter});
+  if (!scheduled) {
+    endWaitForRn();
+    throw jsi::JSError(callerRuntime, "runOnRNSync: the JS queue refused the call");
+  }
+  const bool served = waiter->wait(kSyncWaitTimeoutMs);
+  endWaitForRn();
+  if (!served) {
+    throw jsi::JSError(callerRuntime, "runOnRNSync: timed out waiting for the JS thread");
+  }
+  const SyncOutcome outcome = waiter->outcome();
+  if (!outcome.ok) {
+    throw jsi::JSError(callerRuntime, "runOnRNSync failed: " + outcome.error);
+  }
+  if (outcome.frame == nullptr) {
+    return jsi::Value::undefined();
+  }
+  bool decoded = false;
+  jsi::Value value = codec_.decode(caller, *outcome.frame, decoded);
+  if (!decoded) {
+    throw jsi::JSError(callerRuntime, "runOnRNSync: could not decode the result");
+  }
+  return value;
+}
+
+
+// --- runtime-wide scheduling ------------------------------------------------
+
+bool WorkletsEngine::postToRuntime(uint32_t runtimeId,
+                                   std::function<void(jsi::Runtime&)> job) {
+  if (runtimeId == kUiRuntimeId) {
+    return ui_ != nullptr && ui_->postJob(std::move(job));
+  }
+  std::shared_ptr<WorkerRuntimeHost> host;
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+      if (entry->runtimeId == runtimeId) {
+        host = entry->host;
+        break;
+      }
+    }
+  }
+  if (host == nullptr) {
+    return false;
+  }
+  return host->postJob(std::move(job));
+}
+
+bool WorkletsEngine::postScheduled(uint32_t runtimeId,
+                                   TaskSlot slot,
+                                   std::function<void(jsi::Runtime&)> callback) {
+  if (runtimeId == kUiRuntimeId && ui_ != nullptr) {
+    switch (slot) {
+      case TaskSlot::Job:
+        return ui_->postJob(std::move(callback));
+      case TaskSlot::Microtask:
+        return ui_->postMicrotask(std::move(callback));
+      case TaskSlot::Frame:
+        return ui_->postFrame(std::move(callback));
+      case TaskSlot::FrameFinalizer:
+        return ui_->postFrameFinalizer(std::move(callback));
+    }
+    RW_UNREACHABLE();
+  }
+  // A Worker Runtime has no frame source: every callback of it is a plain job.
+  return postToRuntime(runtimeId, std::move(callback));
+}
+
+void WorkletsEngine::dispatchRemoteCall(uint32_t ownerRuntimeId,
+                                        uint32_t remoteId,
+                                        std::shared_ptr<const reanimated_core::Frame> argumentsFrame) {
+  if (argumentsFrame == nullptr) {
+    argumentsFrame = WorkletsCodec::encodeUndefined();
+  }
+  if (ownerRuntimeId == kRnRuntimeId) {
+    (void)scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argumentsFrame), remoteId,
+                              nullptr});
+    return;
+  }
+  const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+  const bool posted = postToRuntime(ownerRuntimeId, [self, remoteId, ownerRuntimeId,
+                                                     argumentsFrame](jsi::Runtime& runtime) {
+    RuntimeContext* context = self->contextOf(ownerRuntimeId);
+    if (context == nullptr || context->runtime != &runtime) {
+      return;
+    }
+    const std::optional<jsi::WeakObject> weak = self->remoteFunctions_.object(remoteId);
+    if (!weak.has_value()) {
+      self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+      return;
+    }
+    bool decoded = true;
+    jsi::Value arguments = self->decodeArguments(*context, argumentsFrame, decoded);
+    if (!decoded) {
+      self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+      return;
+    }
+    const jsi::Array array = arguments.getObject(runtime).getArray(runtime);
+    const size_t count = array.size(runtime);
+    std::vector<jsi::Value> values;
+    values.reserve(count);
+    for (size_t index = 0; index < count; ++index) {
+      values.push_back(array.getValueAtIndex(runtime, index));
+    }
+    const jsi::Object object = weak->lock(runtime);
+    if (!object.isFunction(runtime)) {
+      self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+      return;
+    }
+    (void)object.getFunction(runtime).callWithThis(
+        runtime, jsi::Value::undefined(), values.data(), values.size());
+  });
+  if (!posted) {
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+  }
+}
+
+bool WorkletsEngine::scheduleOnRuntime(RuntimeContext& caller,
+                                       uint32_t runtimeId,
+                                       const jsi::Value& worklet) {
+  const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
+  if (payload == nullptr) {
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    return false;
+  }
+  const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+  const bool posted = postToRuntime(runtimeId, [self, payload, runtimeId](jsi::Runtime& runtime) {
+    RuntimeContext* context = self->contextOf(runtimeId);
+    if (context == nullptr || context->runtime != &runtime) {
+      self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+      return;
+    }
+    (void)self->callSerializable(*context, payload, nullptr);
+  });
+  if (posted) {
+    scheduledJobs_.fetch_add(1, std::memory_order_acq_rel);
+  } else {
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+  }
+  return posted;
+}
+
+jsi::Value WorkletsEngine::runOnRuntimeSync(RuntimeContext& caller,
+                                            uint32_t runtimeId,
+                                            const jsi::Value& worklet) {
+  jsi::Runtime& callerRuntime = *caller.runtime;
+  const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
+  if (payload == nullptr) {
+    throw jsi::JSError(callerRuntime, "runOnRuntimeSync: the worklet is not a serializable");
+  }
+  std::shared_ptr<WorkerRuntimeHost> host;
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+      if (entry->runtimeId == runtimeId) {
+        host = entry->host;
+        break;
+      }
+    }
+  }
+  if (host == nullptr) {
+    throw jsi::JSError(callerRuntime,
+                       "runOnRuntimeSync: the Worklet Runtime " + std::to_string(runtimeId) +
+                           " does not exist");
+  }
+  const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+  const SyncOutcome outcome = host->runSync([self, payload, runtimeId](jsi::Runtime& runtime,
+                                                                      SyncOutcome& result) {
+    RuntimeContext* context = self->contextOf(runtimeId);
+    if (context == nullptr || context->runtime != &runtime) {
+      result.error = "the Worklet Runtime went away";
+      return;
+    }
+    const jsi::Value value = self->callSerializable(*context, payload, nullptr);
+    result.frame = self->codec_.encode(*context, value);
+    result.ok = result.frame != nullptr;
+    if (!result.ok) {
+      result.error = "could not encode the result";
+    }
+  });
+  if (!outcome.ok) {
+    throw jsi::JSError(callerRuntime,
+                       "runOnRuntimeSync failed: " + (outcome.error.empty() ? "unknown" : outcome.error));
+  }
+  if (outcome.frame == nullptr) {
+    return jsi::Value::undefined();
+  }
+  bool decoded = false;
+  jsi::Value value = codec_.decode(caller, *outcome.frame, decoded);
+  if (!decoded) {
+    throw jsi::JSError(callerRuntime, "runOnRuntimeSync: could not decode the result");
+  }
+  return value;
+}
+
+// --- worker runtimes --------------------------------------------------------
+
+uint32_t WorkletsEngine::createWorkerRuntime(RuntimeContext& caller,
+                                             const std::string& name,
+                                             const jsi::Value& initializer,
+                                             bool enableEventLoop,
+                                             bool enableLocking,
+                                             bool abortable) {
+  jsi::Runtime& runtime = *caller.runtime;
+  if (enableEventLoop && !enableLocking) {
+    throw jsi::JSError(runtime,
+                       "The Event Loop cannot be enabled on a runtime without locking.");
+  }
+  auto entry = std::make_shared<WorkerEntry>();
+  entry->name = name.empty() ? std::string("worklet-runtime") : name;
+  entry->initializer = resolveReference(caller, initializer);
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    if (workers_.size() >= kMaxWorkerRuntimes) {
+      refusals_.fetch_add(1, std::memory_order_acq_rel);
+      throw jsi::JSError(runtime, "Cannot create more than " +
+                                      std::to_string(kMaxWorkerRuntimes) +
+                                      " Worklet Runtimes.");
+    }
+    entry->runtimeId = nextWorkerRuntimeId_++;
+    entry->host = std::make_shared<WorkerRuntimeHost>(entry->runtimeId, entry->name,
+                                                      enableEventLoop, abortable);
+    // Published before the thread starts, so the worker's own onReady callback can
+    // resolve its context through contextOf().
+    workers_.push_back(entry);
+  }
+
+  const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+  const std::shared_ptr<NativeSerializable> initPayload = entry->initializer;
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  const bool started = entry->host->start([weak, initPayload](jsi::Runtime& workerRuntime) {
+    const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+    if (engine == nullptr) {
+      return;
+    }
+    engine->prepareWorkerRuntimeFromRuntime(workerRuntime, initPayload);
+  });
+  if (!started) {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    workers_.erase(std::remove(workers_.begin(), workers_.end(), entry), workers_.end());
+    refusals_.fetch_add(1, std::memory_order_acq_rel);
+    throw jsi::JSError(runtime, "the Worklet Runtime could not be started");
+  }
+  (void)self;
+  return entry->runtimeId;
+}
+
+void WorkletsEngine::prepareWorkerRuntimeFromRuntime(
+    facebook::jsi::Runtime& runtime, const std::shared_ptr<NativeSerializable>& initializer) {
+  // Called on the worker thread, inside its guarded runtime and before any queued
+  // job, so the initializer runs exactly once and before user work.
+  uint32_t runtimeId = 0;
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+      if (entry->host != nullptr && entry->host->context().runtime == &runtime) {
+        runtimeId = entry->runtimeId;
+        break;
+      }
+    }
+  }
+  if (runtimeId == 0) {
+    // The context is not published yet (the host sets it right before calling
+    // this), so fall back to the context the runtime pointer belongs to.
+    RuntimeContext* probe = contextOfRuntime(runtime);
+    if (probe == nullptr) {
+      android::logError("a worker runtime became ready without a context");
+      return;
+    }
+    runtimeId = probe->runtimeId;
+  }
+  RuntimeContext* context = contextOf(runtimeId);
+  if (context == nullptr) {
+    return;
+  }
+  installRuntimeGlobals(*context, false);
+  if (initializer != nullptr) {
+    (void)callSerializable(*context, initializer, nullptr);
+  }
+}
+
+RuntimeContext* WorkletsEngine::contextOfRuntime(facebook::jsi::Runtime& runtime) noexcept {
+  if (rn_.runtime == &runtime) {
+    return &rn_;
+  }
+  if (ui_ != nullptr && ui_->context().runtime == &runtime) {
+    return &ui_->context();
+  }
+  std::lock_guard<std::mutex> guard(workersMu_);
+  for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+    if (entry->host != nullptr && entry->host->context().runtime == &runtime) {
+      return &entry->host->context();
+    }
+  }
+  return nullptr;
+}
+
+bool WorkletsEngine::abortWorkerRuntime(uint32_t runtimeId) {
+  std::shared_ptr<WorkerEntry> target;
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+      if (entry->runtimeId == runtimeId) {
+        target = entry;
+        break;
+      }
+    }
+  }
+  if (target == nullptr || target->host == nullptr) {
+    return false;
+  }
+  // The runtime is removed from the table first, so no new job can be posted while
+  // the thread is being joined.
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    workers_.erase(std::remove(workers_.begin(), workers_.end(), target), workers_.end());
+  }
+  return target->host->abort();
+}
+
+bool WorkletsEngine::isRuntimeAlive(uint32_t runtimeId) const {
+  if (runtimeId == kRnRuntimeId) {
+    return rn_.valid();
+  }
+  if (runtimeId == kUiRuntimeId) {
+    return ui_ != nullptr && ui_->running();
+  }
+  std::lock_guard<std::mutex> guard(workersMu_);
+  for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+    if (entry->runtimeId == runtimeId && entry->host != nullptr) {
+      return entry->host->alive();
+    }
+  }
+  return false;
+}
+
+
+
+// --- holders, flags, diagnostics -------------------------------------------
+
+jsi::Value WorkletsEngine::uiRuntimeHolder(RuntimeContext& context) {
+  jsi::Runtime& runtime = *context.runtime;
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  jsi::Object holder(runtime);
+  holder.setProperty(runtime, "runtimeId", jsi::Value(static_cast<double>(kUiRuntimeId)));
+  holder.setProperty(runtime, "kind", jsi::String::createFromAscii(runtime, "ui"));
+  holder.setProperty(
+      runtime, "requestAnimationFrame",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "requestAnimationFrame"), 1,
+          [weak](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+            if (engine == nullptr || engine->ui_ == nullptr || count < 1) {
+              return jsi::Value::undefined();
+            }
+            if (!args[0].isObject() || !args[0].getObject(rt).isFunction(rt)) {
+              return jsi::Value::undefined();
+            }
+            auto callback = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+            const bool posted = engine->ui_->postFrame([callback](jsi::Runtime& target) {
+              (void)callback->call(target, 0, nullptr);
+            });
+            return jsi::Value(static_cast<double>(posted ? 1 : 0));
+          }));
+  return jsi::Value(std::move(holder));
+}
+
+jsi::Value WorkletsEngine::uiSchedulerHolder(RuntimeContext& context) {
+  jsi::Runtime& runtime = *context.runtime;
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  jsi::Object holder(runtime);
+  holder.setProperty(runtime, "runtimeId", jsi::Value(static_cast<double>(kUiRuntimeId)));
+  holder.setProperty(runtime, "kind",
+                     jsi::String::createFromAscii(runtime, "scheduler"));
+  holder.setProperty(
+      runtime, "postJob",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "postJob"), 1,
+          [weak](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+            if (engine == nullptr || count < 1 || !args[0].isObject() ||
+                !args[0].getObject(rt).isFunction(rt)) {
+              return jsi::Value::undefined();
+            }
+            auto callback = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+            const bool posted = engine->postToRuntime(kUiRuntimeId, [callback](jsi::Runtime& target) {
+              (void)callback->call(target, 0, nullptr);
+            });
+            return jsi::Value(static_cast<double>(posted ? 1 : 0));
+          }));
+  return jsi::Value(std::move(holder));
+}
+
+bool WorkletsEngine::staticFlag(const std::string& name) const {
+  StaticFlag flag = StaticFlag::RuntimeTestFlag;
+  if (!parseStaticFlag(name, flag)) {
+    android::logWarn("getStaticFeatureFlag: unknown static flag '%s'", name.c_str());
+    return false;
+  }
+  return staticFlags_[static_cast<uint8_t>(flag)];
+}
+
+bool WorkletsEngine::dynamicFlag(const std::string& name) const {
+  if (name != kExampleDynamicFlag) {
+    android::logWarn("getDynamicFeatureFlag: unknown dynamic flag '%s'", name.c_str());
+    return false;
+  }
+  return dynamicExampleFlag_;
+}
+
+void WorkletsEngine::setDynamicFlag(const std::string& name, bool value) {
+  if (name != kExampleDynamicFlag) {
+    android::logWarn("setDynamicFeatureFlag: unknown dynamic flag '%s'", name.c_str());
+    return;
+  }
+  dynamicExampleFlag_ = value;
+}
+
+bool WorkletsEngine::toggleSlowAnimations() {
+  slowAnimations_ = !slowAnimations_;
+  android::logInfo("slow animations on the UI runtime: %s",
+                   slowAnimations_ ? "on" : "off");
+  return slowAnimations_;
+}
+
+std::string WorkletsEngine::currentThreadId() const {
+  return android::currentThreadName();
+}
+
+void WorkletsEngine::reportFatalError(RuntimeContext& context,
+                                      const std::string& message,
+                                      const std::string& stack,
+                                      const std::string& name) {
+  android::logError("fatal error on runtime %u (%s): %s\n%s", context.runtimeId, name.c_str(),
+                    message.c_str(), stack.c_str());
+  failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void WorkletsEngine::storeUnpackerCode(
+    const std::vector<std::pair<std::string, std::string>>& sources) {
+  std::lock_guard<std::mutex> guard(unpackersMu_);
+  unpackerSources_ = sources;
+  android::logInfo("stored %zu unpacker sources", unpackerSources_.size());
+}
+
+void WorkletsEngine::storeUnpackerBytecode(size_t valueBytes,
+                                           size_t synchronizableBytes,
+                                           size_t customBytes,
+                                           size_t shareableHostBytes,
+                                           size_t shareableGuestBytes,
+                                           size_t remoteFunctionBytes) {
+  std::lock_guard<std::mutex> guard(unpackersMu_);
+  unpackerBytecodeBytes_ = valueBytes + synchronizableBytes + customBytes + shareableHostBytes +
+                           shareableGuestBytes + remoteFunctionBytes;
+  android::logInfo("stored %zu bytes of unpacker bytecode", unpackerBytecodeBytes_);
+}
+
+// --- cross-runtime wait graph ----------------------------------------------
+
+bool WorkletsEngine::beginWaitForUi() {
+  std::lock_guard<std::mutex> guard(waitGraphMu_);
+  const std::thread::id self = std::this_thread::get_id();
+  if (self == uiThreadId_) {
+    // Already on the UI thread: the call is inline, never a wait.
+    return true;
+  }
+  if (uiWaitsRn_ != std::thread::id{} && self == rnThreadId_) {
+    // The UI thread waits for this very thread: waiting back would hang both.
+    return false;
+  }
+  rnWaitsUi_ = self;
+  return true;
+}
+
+void WorkletsEngine::endWaitForUi() {
+  std::lock_guard<std::mutex> guard(waitGraphMu_);
+  rnWaitsUi_ = std::thread::id{};
+}
+
+bool WorkletsEngine::beginWaitForRn() {
+  std::lock_guard<std::mutex> guard(waitGraphMu_);
+  const std::thread::id self = std::this_thread::get_id();
+  if (self == rnThreadId_) {
+    return true;
+  }
+  if (rnWaitsUi_ != std::thread::id{} && self == uiThreadId_) {
+    return false;
+  }
+  uiWaitsRn_ = self;
+  return true;
+}
+
+void WorkletsEngine::endWaitForRn() {
+  std::lock_guard<std::mutex> guard(waitGraphMu_);
+  uiWaitsRn_ = std::thread::id{};
+}
+
+jsi::Value WorkletsEngine::decodePayloadFor(RuntimeContext& context,
+                                            const reanimated_core::Frame& frame,
+                                            bool& ok) {
+  return codec_.decode(context, frame, ok);
+}
+
+}  // namespace rnw

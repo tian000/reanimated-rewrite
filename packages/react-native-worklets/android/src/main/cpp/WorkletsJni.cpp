@@ -1,78 +1,170 @@
 #include <jni.h>
+
 #include <jsi/jsi.h>
 
-#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 
+#include "WorkletsCommon.h"
+#include "WorkletsEngine.h"
 #include "reanimated_core/Assert.h"
-#include "reanimated_core/Frame/Frame.h"
-#include "reanimated_core/Frame/WorkletRegistry.h"
-#include "reanimated_core/Runtime/BundleModeLoader.h"
-#include "reanimated_core/Runtime/HandleTable.h"
-#include "reanimated_core/Runtime/ReleaseQueue.h"
-#include "reanimated_core/Runtime/RunLoop.h"
 #include "reanimated_core/ThreadSafety.h"
+// JNI entry points of the Worklets module (P3, P5).
+//
+// Install order, driven from Java's `installTurboModule`:
+//   1. nativeCreateEngine   - on the JS thread: bind React Native's Hermes runtime.
+//   2. nativeStartUIRuntime - on the Android main thread: create the UI runtime.
+//   3. nativeInstallProxy   - on the JS thread: install `__workletsModuleProxy`.
+//
+// The two drains (`nativeDrainMainQueue`, `nativeDrainJsQueue`) are static because
+// Java posts them from a Handler / `runOnJSQueueThread`; they always serve the one
+// live engine of the process, which is exactly one per JS context.
 
 namespace {
 
-namespace jsi = facebook::jsi;
-using namespace reanimated_core;
+using rnw::WorkletsEngine;
 
-class AndroidWorkletsHostObject final : public jsi::HostObject {
- public:
-  AndroidWorkletsHostObject() = default;
+std::mutex gEngineMutex;
+std::shared_ptr<WorkletsEngine> gEngine;
+uint64_t gEngineHandle = 0;
 
-  jsi::Value get(jsi::Runtime& rt, const jsi::PropNameID& name) override {
-    assertNoCoreLockHeldForJsi();
-    const std::string key = name.utf8(rt);
-    if (key == "getCoreProtocolVersion") {
-      return jsi::Function::createFromHostFunction(
-          rt, name, 0, [](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
-            return jsi::Value(static_cast<int>(1));
-          });
-    }
-    if (key == "getRuntimeKind") {
-      return jsi::Function::createFromHostFunction(
-          rt, name, 0, [](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
-            return jsi::Value(static_cast<int>(1)); // RuntimeKind::RN
-          });
-    }
-    if (key == "isBundleModeEnabled") {
-      return jsi::Function::createFromHostFunction(
-          rt, name, 0, [](jsi::Runtime& runtime, const jsi::Value&, const jsi::Value*, size_t) {
-            const jsi::Value flag = runtime.global().getProperty(runtime, "__WORKLETS_BUNDLE_MODE__");
-            return jsi::Value(flag.isBool() && flag.getBool());
-          });
-    }
-    return jsi::Value::undefined();
+// The live engine, or nullptr when nothing is installed.
+std::shared_ptr<WorkletsEngine> liveEngine() {
+  std::lock_guard<std::mutex> guard(gEngineMutex);
+  return gEngine;
+}
+
+// The live engine only when `handle` still names it: a stale handle (from a prior
+// JS context) must never touch the new engine.
+std::shared_ptr<WorkletsEngine> engineForHandle(jlong handle) {
+  std::lock_guard<std::mutex> guard(gEngineMutex);
+  if (gEngine == nullptr || static_cast<uint64_t>(handle) != gEngineHandle) {
+    return nullptr;
   }
+  return gEngine;
+}
 
-  std::vector<jsi::PropNameID> getPropertyNames(jsi::Runtime& rt) override {
-    assertNoCoreLockHeldForJsi();
-    std::vector<jsi::PropNameID> props;
-    props.push_back(jsi::PropNameID::forAscii(rt, "getCoreProtocolVersion"));
-    props.push_back(jsi::PropNameID::forAscii(rt, "getRuntimeKind"));
-    props.push_back(jsi::PropNameID::forAscii(rt, "isBundleModeEnabled"));
-    return props;
+// Tears the current engine down. The caller decides which thread it runs on: the
+// Java module tears down from the main thread so the UI runtime is released there.
+void releaseEngine(const std::shared_ptr<WorkletsEngine>& engine) {
+  if (engine == nullptr) {
+    return;
   }
-};
+  engine->teardown();
+}
 
-} // namespace
+}  // namespace
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
+  JNIEnv* environment = nullptr;
+  if (vm->GetEnv(reinterpret_cast<void**>(&environment), JNI_VERSION_1_6) != JNI_OK ||
+      environment == nullptr) {
+    return JNI_ERR;
+  }
+  jclass moduleClass = environment->FindClass("com/reanimatedrewrite/worklets/WorkletsModule");
+  if (moduleClass == nullptr) {
+    environment->ExceptionClear();
+    rnw::android::logError("JNI_OnLoad: WorkletsModule class not found");
+    return JNI_ERR;
+  }
+  rnw::android::JavaBridge::shared().initialize(vm, moduleClass);
+  environment->DeleteLocalRef(moduleClass);
+  return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeCreateEngine(
+    JNIEnv*, jobject, jlong jsiRuntimePtr, jboolean bundleModeEnabled) {
+  if (jsiRuntimePtr == 0) {
+    return 0;
+  }
+  reanimated_core::assertNoCoreLockHeldForJsi();
+  auto* runtime = reinterpret_cast<facebook::jsi::Runtime*>(jsiRuntimePtr);
+  auto engine = std::make_shared<WorkletsEngine>();
+  if (!engine->attachRnRuntime(*runtime, bundleModeEnabled == JNI_TRUE)) {
+    rnw::android::logError("nativeCreateEngine: the engine is already attached");
+    return 0;
+  }
+  uint64_t handle = 0;
+  {
+    std::lock_guard<std::mutex> guard(gEngineMutex);
+    gEngine = engine;
+    gEngineHandle += 1;
+    handle = gEngineHandle;
+  }
+  return static_cast<jlong>(handle);
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeInstall(
-    JNIEnv*,
-    jobject,
-    jlong jsiRuntimePtr) {
-  if (jsiRuntimePtr == 0) {
+Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeStartUIRuntime(
+    JNIEnv*, jobject, jlong handle) {
+  const std::shared_ptr<WorkletsEngine> engine = engineForHandle(handle);
+  if (engine == nullptr) {
     return JNI_FALSE;
   }
-  assertNoCoreLockHeldForJsi();
-  auto* rt = reinterpret_cast<jsi::Runtime*>(jsiRuntimePtr);
-  auto host = std::make_shared<AndroidWorkletsHostObject>();
-  rt->global().setProperty(
-      *rt, "__reanimatedRewriteWorkletsNative", jsi::Object::createFromHostObject(*rt, host));
-  return JNI_TRUE;
+  return engine->startUiRuntime() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeInstallProxy(
+    JNIEnv*, jobject, jlong handle) {
+  const std::shared_ptr<WorkletsEngine> engine = engineForHandle(handle);
+  if (engine == nullptr) {
+    return JNI_FALSE;
+  }
+  return engine->installProxyInRnRuntime() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeDetachRnRuntime(JNIEnv*, jobject,
+                                                                       jlong handle) {
+  const std::shared_ptr<WorkletsEngine> engine = engineForHandle(handle);
+  if (engine == nullptr) {
+    return;
+  }
+  engine->detachRnRuntime();
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeTeardown(
+    JNIEnv*, jobject, jlong handle) {
+  std::shared_ptr<WorkletsEngine> engine;
+  {
+    std::lock_guard<std::mutex> guard(gEngineMutex);
+    if (gEngine == nullptr || static_cast<uint64_t>(handle) != gEngineHandle) {
+      return;
+    }
+    engine = gEngine;
+    gEngine.reset();
+    gEngineHandle = 0;
+  }
+  releaseEngine(engine);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeDrainMainQueue(JNIEnv*, jclass) {
+  const std::shared_ptr<WorkletsEngine> engine = liveEngine();
+  if (engine == nullptr) {
+    return;
+  }
+  (void)engine->drainMainQueue();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeDrainJsQueue(JNIEnv*, jclass) {
+  const std::shared_ptr<WorkletsEngine> engine = liveEngine();
+  if (engine == nullptr) {
+    return;
+  }
+  engine->drainJsQueue();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeToggleSlowAnimations(JNIEnv*, jobject) {
+  const std::shared_ptr<WorkletsEngine> engine = liveEngine();
+  if (engine == nullptr) {
+    return JNI_FALSE;
+  }
+  return engine->toggleSlowAnimations() ? JNI_TRUE : JNI_FALSE;
 }

@@ -1,0 +1,258 @@
+#include "WorkletsSerializable.h"
+
+#include <utility>
+
+namespace rnw {
+
+const char* serializableKindName(SerializableKind kind) noexcept {
+  switch (kind) {
+    case SerializableKind::Value:
+      return "Value";
+    case SerializableKind::Worklet:
+      return "Worklet";
+    case SerializableKind::RemoteFunction:
+      return "RemoteFunction";
+    case SerializableKind::Shareable:
+      return "Shareable";
+    case SerializableKind::Synchronizable:
+      return "Synchronizable";
+    case SerializableKind::Custom:
+      return "Custom";
+    case SerializableKind::BigInt:
+      return "BigInt";
+    case SerializableKind::OpaqueObject:
+      return "OpaqueObject";
+  }
+  RW_UNREACHABLE();
+}
+
+// --- SerializableRefHostObject ---------------------------------------------
+
+facebook::jsi::Value SerializableRefHostObject::get(facebook::jsi::Runtime& runtime,
+                                                   const facebook::jsi::PropNameID& name) {
+  const std::string key = name.utf8(runtime);
+  if (key == "__serializableRef") {
+    return facebook::jsi::Value(true);
+  }
+  if (key == "__remoteFunction") {
+    const SerializableKind self = serializableKind();
+    return facebook::jsi::Value(self == SerializableKind::Worklet ||
+                                self == SerializableKind::RemoteFunction);
+  }
+  return facebook::jsi::Value::undefined();
+}
+
+std::vector<facebook::jsi::PropNameID> SerializableRefHostObject::getPropertyNames(
+    facebook::jsi::Runtime& runtime) {
+  std::vector<facebook::jsi::PropNameID> properties;
+  properties.reserve(2);
+  properties.push_back(facebook::jsi::PropNameID::forAscii(runtime, "__serializableRef"));
+  properties.push_back(facebook::jsi::PropNameID::forAscii(runtime, "__remoteFunction"));
+  return properties;
+}
+
+// --- SynchronizableSlot -----------------------------------------------------
+
+SynchronizableSlot::SynchronizableSlot(std::shared_ptr<const reanimated_core::Frame> initial,
+                                       bool isFixed)
+    : frame_(std::move(initial)), isFixed_(isFixed) {}
+
+std::shared_ptr<const reanimated_core::Frame> SynchronizableSlot::takeDirty() RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  dirty_ = false;
+  reads_ += 1;
+  return frame_;
+}
+
+std::shared_ptr<const reanimated_core::Frame> SynchronizableSlot::read() RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  reads_ += 1;
+  return frame_;
+}
+
+void SynchronizableSlot::write(std::shared_ptr<const reanimated_core::Frame> next) RW_EXCLUDES(mu_) {
+  RW_ASSERT(next != nullptr);
+  reanimated_core::ScopedLock guard(mu_);
+  frame_ = std::move(next);
+  dirty_ = true;
+  writes_ += 1;
+}
+
+bool SynchronizableSlot::lock() RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  if (locked_) {
+    // The published API nests a lock only by mistake: refusing keeps the cell
+    // usable instead of deadlocking every other runtime.
+    return false;
+  }
+  locked_ = true;
+  return true;
+}
+
+void SynchronizableSlot::unlock() RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  locked_ = false;
+}
+
+uint64_t SynchronizableSlot::writes() const RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  return writes_;
+}
+
+uint64_t SynchronizableSlot::reads() const RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  return reads_;
+}
+
+// --- NativeSerializable -----------------------------------------------------
+
+size_t NativeSerializable::retainedBytes() const noexcept {
+  size_t bytes = sizeof(NativeSerializable);
+  bytes += code_.capacity();
+  bytes += name_.capacity();
+  if (payload_ != nullptr) {
+    bytes += payload_->size();
+  }
+  return bytes;
+}
+
+// --- SerializableTable ------------------------------------------------------
+
+SerializableTable::SerializableTable(uint32_t bound) : bound_(bound) {
+  RW_ASSERT(bound_ > 0);
+  RW_ASSERT(bound_ <= kMaxSerializableRefs);
+  slots_.resize(bound_);
+  freeSlots_.reserve(bound_);
+  for (uint32_t slot = bound_; slot > 0; --slot) {
+    freeSlots_.push_back(slot - 1);
+  }
+}
+
+bool SerializableTable::add(std::shared_ptr<NativeSerializable> payload,
+                            uint32_t& slotOut,
+                            uint32_t& generationOut) RW_EXCLUDES(mu_) {
+  RW_ASSERT(payload != nullptr);
+  reanimated_core::ScopedLock guard(mu_);
+  if (freeSlots_.empty()) {
+    rejectedOverflow_ += 1;
+    return false;
+  }
+  const uint32_t slot = freeSlots_.back();
+  freeSlots_.pop_back();
+  RW_ASSERT(slot < slots_.size());
+  SlotEntry& entry = slots_[slot];
+  RW_ASSERT(!entry.live);
+  entry.payload = std::move(payload);
+  entry.live = true;
+  // Generation 0 is reserved: a handle with generation 0 is never valid, which
+  // is what makes an uninitialized HandleRef fail loudly.
+  entry.generation = nextGeneration_++;
+  if (nextGeneration_ == 0) {
+    nextGeneration_ = 1;
+  }
+  live_ += 1;
+  slotOut = slot;
+  generationOut = entry.generation;
+  entry.payload->setHandle(slot, entry.generation);
+  return true;
+}
+
+std::shared_ptr<NativeSerializable> SerializableTable::find(uint32_t slot,
+                                                            uint32_t generation) const
+    RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  if (slot >= slots_.size()) {
+    staleLookups_ += 1;
+    return nullptr;
+  }
+  const SlotEntry& entry = slots_[slot];
+  if (!entry.live || entry.generation != generation || generation == 0) {
+    staleLookups_ += 1;
+    return nullptr;
+  }
+  return entry.payload;
+}
+
+void SerializableTable::clear() RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  for (SlotEntry& entry : slots_) {
+    entry.payload.reset();
+    entry.live = false;
+  }
+  freeSlots_.clear();
+  for (uint32_t slot = bound_; slot > 0; --slot) {
+    freeSlots_.push_back(slot - 1);
+  }
+  live_ = 0;
+}
+
+uint32_t SerializableTable::liveCount() const RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  return live_;
+}
+
+uint64_t SerializableTable::staleLookups() const RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  return staleLookups_;
+}
+
+uint64_t SerializableTable::rejectedOverflow() const RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  return rejectedOverflow_;
+}
+
+// --- RemoteFunctionTable ----------------------------------------------------
+
+bool RemoteFunctionTable::add(uint32_t runtimeId,
+                              facebook::jsi::WeakObject object,
+                              std::string name,
+                              uint32_t& idOut) RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  if (entries_.size() >= kMaxRemoteFunctions) {
+    return false;
+  }
+  const uint32_t id = nextId_++;
+  if (nextId_ == 0) {
+    nextId_ = 1;
+  }
+  Entry entry;
+  entry.object.emplace(std::move(object));
+  entry.info.runtimeId = runtimeId;
+  entry.info.name = std::move(name);
+  entry.live = true;
+  entries_.emplace(id, std::move(entry));
+  idOut = id;
+  return true;
+}
+
+bool RemoteFunctionTable::info(uint32_t id, Info& out) const RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  const auto found = entries_.find(id);
+  if (found == entries_.end() || !found->second.live) {
+    return false;
+  }
+  out = found->second.info;
+  return true;
+}
+
+std::optional<facebook::jsi::WeakObject> RemoteFunctionTable::object(uint32_t id) const
+    RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  const auto found = entries_.find(id);
+  if (found == entries_.end() || !found->second.live) {
+    return std::nullopt;
+  }
+  return found->second.object;
+}
+
+void RemoteFunctionTable::clear() RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  entries_.clear();
+}
+
+uint32_t RemoteFunctionTable::liveCount() const RW_EXCLUDES(mu_) {
+  reanimated_core::ScopedLock guard(mu_);
+  return static_cast<uint32_t>(entries_.size());
+}
+
+}  // namespace rnw
