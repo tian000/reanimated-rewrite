@@ -1,0 +1,219 @@
+/**
+ * The `Easing` module.
+ *
+ * Every function here is pure and worklet-safe: no allocation per call beyond
+ * the closures created when the easing is constructed, and no dependency on the
+ * host runtime.
+ */
+import type { EasingFunction, EasingFunctionFactory } from './commonTypes';
+
+export const EasingNameSymbol = Symbol('ReanimatedEasingName');
+
+type NamedEasing = EasingFunction & { [EasingNameSymbol]?: string };
+
+function named(easing: EasingFunction, name: string): NamedEasing {
+  const namedEasing = easing as NamedEasing;
+  namedEasing[EasingNameSymbol] = name;
+  return namedEasing;
+}
+
+/** `f(t) = t`. */
+function linear(t: number): number {
+  return t;
+}
+
+/**
+ * Evaluates a CSS-style cubic bezier between (0,0) and (1,1).
+ *
+ * `x(t)` is inverted with a bisection search, which is branch-free in the
+ * number of iterations, so results are bit-for-bit reproducible across
+ * platforms (matters for the deterministic simulation harness).
+ */
+function cubicBezierEasing(x1: number, y1: number, x2: number, y2: number): EasingFunction {
+  const curveX = (t: number): number => {
+    const inverse = 1 - t;
+    return 3 * inverse * inverse * t * x1 + 3 * inverse * t * t * x2 + t * t * t;
+  };
+  const curveY = (t: number): number => {
+    const inverse = 1 - t;
+    return 3 * inverse * inverse * t * y1 + 3 * inverse * t * t * y2 + t * t * t;
+  };
+  const BEZIER_ITERATIONS = 24;
+  const BEZIER_EPSILON = 1e-6;
+  return (x: number): number => {
+    if (x <= 0) {
+      return 0;
+    }
+    if (x >= 1) {
+      return 1;
+    }
+    let low = 0;
+    let high = 1;
+    let mid = x;
+    for (let iteration = 0; iteration < BEZIER_ITERATIONS; iteration += 1) {
+      const estimate = curveX(mid);
+      if (Math.abs(estimate - x) < BEZIER_EPSILON) {
+        break;
+      }
+      if (estimate < x) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+      mid = (low + high) / 2;
+    }
+    return curveY(mid);
+  };
+}
+
+const easeCurve = cubicBezierEasing(0.42, 0, 1, 1);
+
+/** `cubic-bezier(.42,0,1,1)` — a simple inertial interaction. */
+function ease(t: number): number {
+  return easeCurve(t);
+}
+
+/** `f(t) = t * t`. */
+function quad(t: number): number {
+  return t * t;
+}
+
+/** `f(t) = t * t * t`. */
+function cubic(t: number): number {
+  return t * t * t;
+}
+
+/** `f(t) = t^power`. */
+function poly(power: number): EasingFunction {
+  return named((t: number) => Math.pow(t, power), `poly(${power})`);
+}
+
+/** `f(t) = 1 - cos(t * pi / 2)`. */
+function sin(t: number): number {
+  return 1 - Math.cos((t * Math.PI) / 2);
+}
+
+/** `f(t) = 1 - sqrt(1 - t * t)`. */
+function circle(t: number): number {
+  return 1 - Math.sqrt(1 - t * t);
+}
+
+/** `f(t) = 2^(10 * (t - 1))`. */
+function exp(t: number): number {
+  return Math.pow(2, 10 * (t - 1));
+}
+
+/** A decaying cosine, overshooting `bounciness` times. */
+function elastic(bounciness = 1): EasingFunction {
+  const period = bounciness * Math.PI;
+  return named(
+    (t: number) => 1 - Math.pow(Math.cos((t * Math.PI) / 2), 3) * Math.cos(t * period),
+    'elastic'
+  );
+}
+
+/** Pulls back before moving forward. */
+function back(s = 1.70158): (t: number) => number {
+  return named((t: number) => t * t * ((s + 1) * t - s), 'back');
+}
+
+/** Four-segment bounce. */
+function bounce(t: number): number {
+  if (t < 1 / 2.75) {
+    return 7.5625 * t * t;
+  }
+  if (t < 2 / 2.75) {
+    const shifted = t - 1.5 / 2.75;
+    return 7.5625 * shifted * shifted + 0.75;
+  }
+  if (t < 2.5 / 2.75) {
+    const shifted = t - 2.25 / 2.75;
+    return 7.5625 * shifted * shifted + 0.9375;
+  }
+  const shifted = t - 2.625 / 2.75;
+  return 7.5625 * shifted * shifted + 0.984375;
+}
+
+function bezier(x1: number, y1: number, x2: number, y2: number): EasingFunctionFactory {
+  return {
+    factory: () => named(cubicBezierEasing(x1, y1, x2, y2), `bezier(${x1}, ${y1}, ${x2}, ${y2})`),
+    bezier: [x1, y1, x2, y2],
+  };
+}
+
+function bezierFn(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
+  return cubicBezierEasing(x1, y1, x2, y2);
+}
+
+function in_(easing: EasingFunction): EasingFunction {
+  return named(easing, `${nameOf(easing)}.in`);
+}
+
+function out(easing: EasingFunction): EasingFunction {
+  return named(
+    (t: number) => 1 - easing(1 - t),
+    `${nameOf(easing)}.out`
+  );
+}
+
+function inOut(easing: EasingFunction): EasingFunction {
+  return named(
+    (t: number) => {
+      if (t < 0.5) {
+        return easing(t * 2) / 2;
+      }
+      return 1 - easing((1 - t) * 2) / 2;
+    },
+    `${nameOf(easing)}.inOut`
+  );
+}
+
+function nameOf(easing: EasingFunction): string {
+  return (easing as NamedEasing)[EasingNameSymbol] ?? 'easing';
+}
+
+/** Discretises a progress value into `n` steps. */
+function steps(n = 10, roundToNextStep = true): EasingFunction {
+  const stepCount = Math.max(1, Math.floor(n));
+  return named((t: number) => {
+    const clamped = Math.min(Math.max(t, 0), 1);
+    const step = clamped * stepCount;
+    const index = roundToNextStep ? Math.ceil(step) : Math.floor(step);
+    return Math.min(index, stepCount) / stepCount;
+  }, `steps(${stepCount})`);
+}
+
+export const Easing = {
+  linear: named(linear, 'linear'),
+  ease: named(ease, 'ease'),
+  quad: named(quad, 'quad'),
+  cubic: named(cubic, 'cubic'),
+  poly,
+  sin: named(sin, 'sin'),
+  circle: named(circle, 'circle'),
+  exp: named(exp, 'exp'),
+  elastic,
+  back,
+  bounce: named(bounce, 'bounce'),
+  bezier,
+  bezierFn,
+  steps,
+  in: in_,
+  out,
+  inOut,
+};
+
+/** Resolves either an easing function or an easing factory to a function. */
+export function resolveEasing(
+  easing: EasingFunction | EasingFunctionFactory
+): EasingFunction {
+  if (typeof easing === 'function') {
+    return easing;
+  }
+  if (easing !== null && typeof easing === 'object' && typeof easing.factory === 'function') {
+    return easing.factory();
+  }
+  return linear;
+}
+
+export { cubicBezierEasing };

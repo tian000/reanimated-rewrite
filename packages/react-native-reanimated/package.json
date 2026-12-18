@@ -10,14 +10,17 @@
   "types": "src/index.ts",
   "files": [
     "src",
+    "metro-config",
+    "plugin",
+    "mock.js",
     "android",
     "RNReanimated.podspec"
   ],
   "scripts": {
-    "generate": "node scripts/generate-stubs.mjs",
     "check-surface": "node ../reanimated-api/scripts/check-surface.ts src/index.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "npm run typecheck && npm run check-surface"
+    "test": "npm run typecheck && npm run check-surface",
+    "test:unit": "node --experimental-transform-types --import ./test/register.mjs --test test/*.test.ts"
   },
   "peerDependencies": {
     "react": ">=19.0.0",

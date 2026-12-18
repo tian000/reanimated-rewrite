@@ -1,0 +1,86 @@
+/**
+ * The single JS frame loop that drives animations, frame callbacks and mapper
+ * flushes.
+ *
+ * React Native's UI thread drives native animation on device; in the JS-only
+ * runtime (Jest, web, Node, and the rewrite's deterministic harness) the same
+ * timeline is produced here from `requestAnimationFrame` with a timer fallback.
+ */
+import { monotonicNow, scheduleFrame } from './runtime';
+
+export type FrameTask = (timestamp: number) => boolean;
+
+interface TaskEntry {
+  readonly id: number;
+  readonly task: FrameTask;
+}
+
+let nextTaskId = 1;
+let running = false;
+let handle: { cancel: () => void } | null = null;
+const tasks = new Map<number, TaskEntry>();
+
+function tick(timestamp: number): void {
+  running = false;
+  handle = null;
+  const finished: number[] = [];
+  for (const entry of tasks.values()) {
+    let keepRunning = false;
+    try {
+      keepRunning = entry.task(timestamp);
+    } catch (error) {
+      keepRunning = false;
+      // A throwing task must not stall the whole loop.
+      const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+        ?.env;
+      if (env?.NODE_ENV !== 'production') {
+        console.error(error);
+      }
+    }
+    if (!keepRunning) {
+      finished.push(entry.id);
+    }
+  }
+  for (const id of finished) {
+    tasks.delete(id);
+  }
+  ensureLoop();
+}
+
+function ensureLoop(): void {
+  if (running || tasks.size === 0) {
+    return;
+  }
+  running = true;
+  const timestamp = monotonicNow();
+  handle = scheduleFrame((next) => tick(next > 0 ? next : timestamp));
+}
+
+/** Registers a per-frame task. The task returns `false` to unregister itself. */
+export function addFrameTask(task: FrameTask): number {
+  const id = nextTaskId;
+  nextTaskId += 1;
+  tasks.set(id, { id, task });
+  ensureLoop();
+  return id;
+}
+
+/** Unregisters a per-frame task by id. */
+export function removeFrameTask(id: number): void {
+  tasks.delete(id);
+  if (tasks.size === 0 && handle !== null) {
+    handle.cancel();
+    handle = null;
+    running = false;
+  }
+}
+
+/** Runs one frame synchronously; used by Jest utilities and the DST harness. */
+export function runFrame(timestamp: number = monotonicNow()): void {
+  tick(timestamp);
+}
+
+/** Number of tasks currently registered (diagnostics and tests). */
+export function pendingFrameTasks(): number {
+  return tasks.size;
+}

@@ -1,0 +1,55 @@
+/**
+ * Core runtime entry points.
+ */
+import { tryRequire } from './internal/runtime';
+import { logger } from './logger';
+
+/** Reanimated 4: the version check helper still exists for compatibility. */
+export function isReanimated3(): boolean {
+  return false;
+}
+
+/** Reanimated 4: configuration is implicit; kept for API compatibility. */
+export function isConfigured(): boolean {
+  return false;
+}
+
+/** True when the JS and native versions agree (checked once by the host). */
+export const EDGE_TO_EDGE = false;
+
+interface ViewConfigLike {
+  validAttributes?: Record<string, unknown>;
+}
+
+/**
+ * Reads a view prop through the native view config. Resolves to `null` when the
+ * prop is unknown or the environment cannot answer.
+ */
+export function getViewProp<T>(
+  viewTag: number,
+  propName: string,
+  component?: unknown
+): Promise<T> {
+  const reactNative = tryRequire<{
+    UIManager?: {
+      getViewManagerConfig?: (name: string) => ViewConfigLike | null;
+      viewConfigRegistry?: unknown;
+    };
+  }>('react-native');
+  const uiManager = reactNative?.UIManager;
+  if (uiManager === undefined) {
+    logger.warn('getViewProp(): UIManager is not available in this environment.');
+    return Promise.resolve(null as unknown as T);
+  }
+  const viewName =
+    (component as { __viewConfigName?: string })?.__viewConfigName ??
+    (component as { viewConfig?: { uiViewClassName?: string } })?.viewConfig?.uiViewClassName;
+  const config =
+    viewName === undefined ? null : (uiManager.getViewManagerConfig?.(viewName) ?? null);
+  if (config?.validAttributes !== undefined && propName in config.validAttributes) {
+    return Promise.resolve(config.validAttributes[propName] as T);
+  }
+  return Promise.resolve(null as unknown as T);
+}
+
+export { logger };

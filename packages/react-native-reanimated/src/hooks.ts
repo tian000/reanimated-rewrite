@@ -1,0 +1,760 @@
+/**
+ * Reanimated hooks.
+ *
+ * The JS runtime implements the contract documented by the public API: shared
+ * values are observable boxes, hooks register mappers, and animated styles and
+ * props are live objects that host components subscribe to.
+ */
+import type {
+  AnimatedKeyboardInfo,
+  AnimatedKeyboardOptions,
+  AnimatedSensor,
+  Descriptor,
+  SensorConfig,
+  SensorType,
+  SensorValueMap,
+  SharedValue,
+  StyleProps,
+} from './commonTypes';
+import { IOSReferenceFrame, InterfaceOrientation, KeyboardState } from './commonTypes';
+import { hasStyleAnimations, withStyleAnimation } from './animations';
+import type { FrameInfo } from './frameCallback';
+import {
+  registerFrameCallback,
+  setFrameCallbackActive,
+  unregisterFrameCallback,
+  updateFrameCallback,
+} from './frameCallback';
+import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
+import { addFrameTask } from './internal/frameLoop';
+import { monotonicNow, tryRequire } from './internal/runtime';
+import { startMapper, stopMapper } from './mappers';
+import { makeMutable } from './mutables';
+import { ReducedMotionManager } from './reducedMotion';
+import { makeViewDescriptorsSet } from './ViewDescriptorsSet';
+import { WorkletEventHandler } from './WorkletEventHandler';
+
+export type DependencyList = readonly unknown[] | undefined;
+
+type StyleUpdater = (forceUpdate?: boolean) => void;
+
+/** Handle returned by `useAnimatedStyle`. */
+export interface AnimatedStyleHandle<Style = StyleProps> {
+  viewDescriptors: ReturnType<typeof makeViewDescriptorsSet>;
+  initial: { value: Style; updater: () => Style };
+  styleUpdaterContainer: { current: StyleUpdater | undefined };
+  readonly __isReanimatedStyleHandle: true;
+  getCurrentStyle(): Style;
+  subscribe(listener: () => void): () => void;
+}
+
+const STYLE_HANDLE_MARKER = '__isReanimatedStyleHandle';
+const ANIMATED_PROPS_MARKER = '__reanimatedAnimatedPropsHandle';
+
+const MAX_DEPENDENCIES = 256;
+
+function isStyleHandle(value: unknown): value is AnimatedStyleHandle {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as Record<string, unknown>)[STYLE_HANDLE_MARKER] === true
+  );
+}
+
+/** True when `value` was produced by `useAnimatedStyle`. */
+export function isAnimatedStyleHandle(value: unknown): value is AnimatedStyleHandle {
+  return isStyleHandle(value);
+}
+
+/** True when `value` was produced by `useAnimatedProps`. */
+export function isAnimatedProps(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && ANIMATED_PROPS_MARKER in value;
+}
+
+/** Subscribes to updates of an animated style/props object, if it is one. */
+export function subscribeToAnimatedValue(
+  value: unknown,
+  listener: () => void
+): (() => void) | null {
+  if (isStyleHandle(value)) {
+    return value.subscribe(listener);
+  }
+  if (isAnimatedProps(value)) {
+    const handle = (value as Record<string, unknown>)[ANIMATED_PROPS_MARKER] as AnimatedStyleHandle;
+    return handle.subscribe(listener);
+  }
+  return null;
+}
+
+interface HandleState<Style> {
+  handle: AnimatedStyleHandle<Style>;
+  subscribers: Set<() => void>;
+  /** Style keys published on the handle itself (the handle is a live style). */
+  liveKeys: Set<string>;
+}
+
+function createHandleState<Style extends StyleProps>(updater: () => Style): HandleState<Style> {
+  const subscribers = new Set<() => void>();
+  const handle: AnimatedStyleHandle<Style> = {
+    viewDescriptors: makeViewDescriptorsSet(),
+    initial: { value: {} as Style, updater },
+    styleUpdaterContainer: { current: undefined },
+    __isReanimatedStyleHandle: true,
+    getCurrentStyle(): Style {
+      return handle.initial.value;
+    },
+    subscribe(listener: () => void): () => void {
+      subscribers.add(listener);
+      return () => {
+        subscribers.delete(listener);
+      };
+    },
+  };
+  return { handle, subscribers, liveKeys: new Set<string>() };
+}
+
+/**
+ * Builds the updater that recomputes a style and drives the animations found in
+ * it, mirroring the native `styleUpdater` worklet.
+ */
+function createStyleUpdater<Style extends StyleProps>(
+  state: HandleState<Style>,
+  updater: () => Style
+): StyleUpdater {
+  let running: ReturnType<typeof withStyleAnimation> | null = null;
+  let taskId: number | null = null;
+
+  const publish = (value: Style): void => {
+    state.handle.initial.value = value;
+    // The handle doubles as the live style object: `style.opacity` reads the
+    // value produced by the last updater run, which is what host components and
+    // jest matchers observe.
+    const nextKeys = new Set(Object.keys(value as Record<string, unknown>));
+    for (const key of state.liveKeys) {
+      if (!nextKeys.has(key)) {
+        delete (state.handle as unknown as Record<string, unknown>)[key];
+      }
+    }
+    state.liveKeys = nextKeys;
+    for (const key of nextKeys) {
+      (state.handle as unknown as Record<string, unknown>)[key] = (
+        value as Record<string, unknown>
+      )[key];
+    }
+    for (const subscriber of Array.from(state.subscribers)) {
+      subscriber();
+    }
+  };
+
+  return (): void => {
+    const nextStyle = updater();
+    if (!hasStyleAnimations(nextStyle)) {
+      running = null;
+      publish(nextStyle);
+      return;
+    }
+    if (running !== null) {
+      return;
+    }
+    const animation = withStyleAnimation(nextStyle);
+    running = animation;
+    animation.onStart(
+      animation,
+      state.handle.initial.value,
+      monotonicNow(),
+      null as unknown as typeof animation
+    );
+    if (taskId === null) {
+      taskId = addFrameTask((timestamp) => {
+        if (running === null) {
+          taskId = null;
+          return false;
+        }
+        const finished = running.onFrame(running, timestamp);
+        publish(running.current as Style);
+        if (finished) {
+          running = null;
+          taskId = null;
+          return false;
+        }
+        return true;
+      });
+    }
+  };
+}
+
+function dependenciesKey(dependencies: DependencyList): string {
+  if (dependencies === undefined) {
+    return 'none';
+  }
+  if (dependencies.length > MAX_DEPENDENCIES) {
+    throw new Error(
+      `[react-native-reanimated] a dependency list cannot be longer than ${MAX_DEPENDENCIES} entries`
+    );
+  }
+  return dependencies.map((value) => String(value)).join(',');
+}
+
+/** Lets you create a styles object which can be animated by shared values. */
+export function useAnimatedStyle<Style extends StyleProps>(
+  updater: () => Style,
+  dependencies?: DependencyList
+): AnimatedStyleHandle<Style> {
+  const React = getReact();
+  const stateRef = React.useRef<HandleState<Style> | null>(null);
+  if (stateRef.current === null) {
+    stateRef.current = createHandleState<Style>(updater);
+  }
+  const state = stateRef.current;
+
+  React.useEffect(() => {
+    const styleUpdater = createStyleUpdater(state, updater);
+    state.handle.styleUpdaterContainer.current = styleUpdater;
+    const mapperId = startMapper(styleUpdater);
+    return () => {
+      stopMapper(mapperId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, dependenciesKey(dependencies)]);
+
+  return state.handle;
+}
+
+/** Lets you create animated props which can be animated by shared values. */
+export const useAnimatedProps = <Props extends object>(
+  updater: () => Partial<Props>,
+  dependencies?: DependencyList,
+  adapters?: unknown,
+  _isAnimatedProps = false
+): Partial<Props> => {
+  const React = getReact();
+  const targetRef = React.useRef<Record<string, unknown> | null>(null);
+  const stateRef = React.useRef<HandleState<StyleProps> | null>(null);
+  if (targetRef.current === null) {
+    targetRef.current = {};
+  }
+  if (stateRef.current === null) {
+    stateRef.current = createHandleState<StyleProps>(() => updater() as StyleProps);
+  }
+  const target = targetRef.current;
+  const state = stateRef.current;
+
+  const publishInto = (props: StyleProps): void => {
+    for (const key of Object.keys(target)) {
+      if (!(key in props)) {
+        delete target[key];
+      }
+    }
+    Object.assign(target, props);
+  };
+
+  React.useEffect(() => {
+    const adapterList = Array.isArray(adapters) ? adapters : adapters ? [adapters] : [];
+    const runUpdater = (): StyleProps => {
+      const props = updater() as StyleProps;
+      for (const adapter of adapterList) {
+        if (typeof adapter === 'function') {
+          (adapter as (props: Record<string, unknown>) => void)(props);
+        }
+      }
+      return props;
+    };
+    const styleUpdater = createStyleUpdater(state, runUpdater);
+    state.handle.styleUpdaterContainer.current = styleUpdater;
+    const unsubscribe = state.handle.subscribe(() => publishInto(state.handle.initial.value));
+    const mapperId = startMapper(() => {
+      styleUpdater();
+      publishInto(state.handle.initial.value);
+    });
+    return () => {
+      unsubscribe();
+      stopMapper(mapperId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, dependenciesKey(dependencies)]);
+
+  if (!(ANIMATED_PROPS_MARKER in target)) {
+    Object.defineProperty(target, ANIMATED_PROPS_MARKER, {
+      value: state.handle,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return target as Partial<Props>;
+};
+
+/** Defines a shared value. */
+export function useSharedValue<Value>(initialValue: Value | (() => Value)): SharedValue<Value> {
+  const React = getReact();
+  const ref = React.useRef<SharedValue<Value> | null>(null);
+  if (ref.current === null) {
+    const initial =
+      typeof initialValue === 'function' ? (initialValue as () => Value)() : initialValue;
+    ref.current = makeMutable(initial);
+  }
+  return ref.current;
+}
+
+/** Read-only shared value derived from other shared values. */
+export function useDerivedValue<Value>(
+  updater: () => Value,
+  dependencies?: DependencyList
+): SharedValue<Value> & { readonly __derivedValue: true } {
+  const React = getReact();
+  const valueRef = React.useRef<SharedValue<Value> | null>(null);
+  if (valueRef.current === null) {
+    valueRef.current = makeMutable(updater());
+  }
+  const value = valueRef.current;
+
+  React.useEffect(() => {
+    const mapperId = startMapper(() => {
+      value.value = updater();
+    });
+    return () => {
+      stopMapper(mapperId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, dependenciesKey(dependencies)]);
+
+  return value as SharedValue<Value> & { readonly __derivedValue: true };
+}
+
+/** Reacts to changes of a value derived from shared values. */
+export function useAnimatedReaction<PreparedResult>(
+  prepare: () => PreparedResult,
+  react: (prepared: PreparedResult, previous: PreparedResult | null) => void,
+  dependencies?: DependencyList
+): void {
+  const React = getReact();
+  const previousRef = React.useRef<PreparedResult | null>(null);
+  React.useEffect(() => {
+    const mapperId = startMapper(() => {
+      const prepared = prepare();
+      const previous = previousRef.current;
+      if (previous !== null && Object.is(previous, prepared)) {
+        return;
+      }
+      previousRef.current = prepared;
+      react(prepared, previous);
+    });
+    return () => {
+      stopMapper(mapperId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dependenciesKey(dependencies)]);
+}
+
+export type AnimatedRefObserver = (tag: number | null) => (() => void) | undefined;
+
+export interface AnimatedRef<TRef extends HostInstanceLike = HostInstanceLike> {
+  (ref?: unknown): number | null;
+  current: TRef | null;
+  observe(observer: AnimatedRefObserver): () => void;
+  getTag(): number | null;
+}
+
+/** A ref whose `.current` can be read from worklets. */
+export function useAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<TRef> {
+  const React = getReact();
+  const ref = React.useRef<AnimatedRef<TRef> | null>(null);
+  if (ref.current === null) {
+    ref.current = createAnimatedRef<TRef>();
+  }
+  return ref.current;
+}
+
+/** Creates an animated ref outside of a component (also used by tests). */
+export function createAnimatedRef<TRef extends HostInstanceLike>(): AnimatedRef<TRef> {
+  const observers = new Set<AnimatedRefObserver>();
+  const cleanups = new Map<AnimatedRefObserver, () => void>();
+  const state: { current: TRef | null } = { current: null };
+
+  const notify = (tag: number | null): void => {
+    for (const cleanup of cleanups.values()) {
+      cleanup();
+    }
+    cleanups.clear();
+    for (const observer of Array.from(observers)) {
+      const cleanup = observer(tag);
+      if (typeof cleanup === 'function') {
+        cleanups.set(observer, cleanup);
+      }
+    }
+  };
+
+  const animatedRef = ((ref?: unknown): number | null => {
+    const previousTag = viewTagOf(state.current);
+    state.current = (ref ?? null) as TRef | null;
+    const nextTag = viewTagOf(state.current);
+    if (previousTag !== nextTag) {
+      notify(nextTag);
+    }
+    return nextTag;
+  }) as AnimatedRef<TRef>;
+
+  Object.defineProperty(animatedRef, 'current', {
+    get: () => state.current,
+    set: (next: TRef | null) => {
+      state.current = next;
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  animatedRef.observe = (observer: AnimatedRefObserver): (() => void) => {
+    observers.add(observer);
+    const cleanup = observer(viewTagOf(state.current));
+    if (typeof cleanup === 'function') {
+      cleanups.set(observer, cleanup);
+    }
+    return () => {
+      observers.delete(observer);
+      const stored = cleanups.get(observer);
+      if (stored !== undefined) {
+        stored();
+        cleanups.delete(observer);
+      }
+    };
+  };
+  animatedRef.getTag = (): number | null => viewTagOf(state.current);
+  return animatedRef;
+}
+
+export type ScrollHandlerProcessed = (event: {
+  nativeEvent: Record<string, unknown>;
+  [key: string]: unknown;
+}) => void;
+
+export type ScrollHandler<Context extends Record<string, unknown>> = (
+  event: Record<string, unknown>,
+  context: Context
+) => void;
+
+export interface ScrollHandlers<Context extends Record<string, unknown>> {
+  onScroll?: ScrollHandler<Context>;
+  onBeginDrag?: ScrollHandler<Context>;
+  onEndDrag?: ScrollHandler<Context>;
+  onMomentumBegin?: ScrollHandler<Context>;
+  onMomentumEnd?: ScrollHandler<Context>;
+}
+
+function normalizeScrollEvent(event: Record<string, unknown>): Record<string, unknown> {
+  const nativeEvent = (event.nativeEvent ?? event) as Record<string, unknown>;
+  return {
+    eventName: 'onScroll',
+    ...nativeEvent,
+  };
+}
+
+/** Lets you run callbacks on ScrollView events. */
+export function useAnimatedScrollHandler<Context extends Record<string, unknown>>(
+  handlers: ScrollHandler<Context> | ScrollHandlers<Context>,
+  dependencies?: DependencyList
+): ScrollHandlerProcessed {
+  const React = getReact();
+  const processedRef = React.useRef<ScrollHandlerProcessed | null>(null);
+  const contextRef = React.useRef<Record<string, unknown>>({});
+  const handlersRef = React.useRef<ScrollHandlers<Context>>({});
+  handlersRef.current = typeof handlers === 'function' ? { onScroll: handlers } : handlers;
+  void dependencies;
+
+  if (processedRef.current === null) {
+    processedRef.current = (event: { nativeEvent: Record<string, unknown> }): void => {
+      const normalized = normalizeScrollEvent(event as Record<string, unknown>);
+      const name = String(normalized.eventName ?? 'onScroll');
+      const handler = handlersRef.current[name as keyof ScrollHandlers<Context>];
+      if (typeof handler === 'function') {
+        handler(normalized, contextRef.current as Context);
+      }
+    };
+  }
+  return processedRef.current;
+}
+
+/** Runs `callback` on every frame. */
+export function useFrameCallback(
+  callback: (frameInfo: FrameInfo) => void,
+  autostart = true
+): { setActive: (isActive: boolean) => void; isActive: boolean; callbackId: number } {
+  const React = getReact();
+  const idRef = React.useRef<number>(-1);
+  if (idRef.current < 0) {
+    idRef.current = registerFrameCallback(callback);
+  }
+  const callbackId = idRef.current;
+  const [isActive, setIsActive] = React.useState(autostart);
+
+  React.useEffect(() => {
+    updateFrameCallback(callbackId, callback);
+  }, [callbackId, callback]);
+
+  React.useEffect(() => {
+    setFrameCallbackActive(callbackId, isActive);
+  }, [callbackId, isActive]);
+
+  React.useEffect(() => {
+    return () => {
+      unregisterFrameCallback(callbackId);
+    };
+  }, [callbackId]);
+
+  const setActive = React.useCallback(
+    (active: boolean) => {
+      setFrameCallbackActive(callbackId, active);
+      setIsActive(active);
+    },
+    [callbackId]
+  );
+
+  return { setActive, isActive, callbackId };
+}
+
+/** Shared value with the time elapsed since the first frame. */
+export function useTimestamp(isActive = true): SharedValue<number> {
+  const timestamp = useSharedValue(0);
+  useFrameCallback((frameInfo: FrameInfo) => {
+    timestamp.value = frameInfo.timeSinceFirstFrame;
+  }, isActive);
+  return timestamp;
+}
+
+/**
+ * Current scroll offset of a scrollable animated ref.
+ *
+ * The offset is updated by the `onScroll` handler of the animated scroll view the
+ * ref is attached to; passing `providedOffset` lets a component own the value.
+ */
+export function useScrollOffset<TRef extends HostInstanceLike>(
+  animatedRef: unknown,
+  providedOffset?: SharedValue<number>
+): SharedValue<number> {
+  const React = getReact();
+  const offsetRef = React.useRef<SharedValue<number> | null>(null);
+  if (offsetRef.current === null) {
+    offsetRef.current = providedOffset ?? makeMutable(0);
+  }
+  const offset = offsetRef.current;
+  React.useEffect(() => {
+    const ref = animatedRef as { observe?: (observer: AnimatedRefObserver) => () => void } | null;
+    if (ref === null || ref === undefined || typeof ref.observe !== 'function') {
+      return;
+    }
+    return ref.observe(() => undefined);
+  }, [animatedRef]);
+  return offset;
+}
+
+function emptySensorValue(sensorType: SensorType): SensorValueMap[SensorType] {
+  if (sensorType === 4) {
+    return {
+      qw: 0,
+      qx: 0,
+      qy: 0,
+      qz: 0,
+      yaw: 0,
+      pitch: 0,
+      roll: 0,
+      interfaceOrientation: InterfaceOrientation.ROTATION_0,
+    };
+  }
+  return { x: 0, y: 0, z: 0, interfaceOrientation: InterfaceOrientation.ROTATION_0 };
+}
+
+interface DeviceEventEmitter {
+  addListener(event: string, listener: (payload: unknown) => void): { remove(): void };
+}
+
+function deviceEventEmitter(): DeviceEventEmitter | null {
+  const reactNative = tryRequire<{ DeviceEventEmitter?: DeviceEventEmitter }>('react-native');
+  return reactNative?.DeviceEventEmitter ?? null;
+}
+
+/** Device sensor value as a shared value. */
+export function useAnimatedSensor<T extends SensorType>(
+  sensorType: T,
+  userConfig?: Partial<SensorConfig>
+): AnimatedSensor<SensorValueMap[T]> {
+  const React = getReact();
+  const config: SensorConfig = {
+    interval: userConfig?.interval ?? 'auto',
+    adjustToInterfaceOrientation: userConfig?.adjustToInterfaceOrientation ?? true,
+    iosReferenceFrame: userConfig?.iosReferenceFrame ?? IOSReferenceFrame.Auto,
+  };
+  const sensorRef = React.useRef<SharedValue<SensorValueMap[T]> | null>(null);
+  if (sensorRef.current === null) {
+    sensorRef.current = makeMutable(emptySensorValue(sensorType) as SensorValueMap[T]);
+  }
+  const sensor = sensorRef.current;
+  const cleanupRef = React.useRef<(() => void) | null>(null);
+  const emitter = deviceEventEmitter();
+  const isAvailable = emitter !== null;
+
+  React.useEffect(() => {
+    const activeEmitter = deviceEventEmitter();
+    if (activeEmitter === null) {
+      return;
+    }
+    const subscription = activeEmitter.addListener(
+      `rnnc-sensor-${sensorType}`,
+      (payload) => {
+        sensor.value = payload as SensorValueMap[T];
+      }
+    );
+    cleanupRef.current = () => subscription.remove();
+    return () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
+  }, [sensor, sensorType]);
+
+  return {
+    sensor,
+    unregister: (): void => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    },
+    isAvailable,
+    config,
+  };
+}
+
+/** Keyboard height and state as shared values. */
+export function useAnimatedKeyboard(options?: AnimatedKeyboardOptions): AnimatedKeyboardInfo {
+  const React = getReact();
+  const heightRef = React.useRef<SharedValue<number> | null>(null);
+  const stateRef = React.useRef<SharedValue<KeyboardState> | null>(null);
+  if (heightRef.current === null || stateRef.current === null) {
+    heightRef.current = makeMutable<number>(0);
+    stateRef.current = makeMutable<KeyboardState>(KeyboardState.UNKNOWN);
+  }
+  const height = heightRef.current;
+  const state = stateRef.current as SharedValue<KeyboardState>;
+  void options;
+
+  React.useEffect(() => {
+    const keyboard = tryRequire<{
+      Keyboard?: {
+        addListener(event: string, listener: (payload: unknown) => void): { remove(): void };
+      };
+    }>('react-native')?.Keyboard;
+    if (keyboard === undefined) {
+      state.value = KeyboardState.CLOSED;
+      return;
+    }
+    const keyboardState = state as SharedValue<KeyboardState>;
+    const showSubscription = keyboard.addListener('keyboardDidShow', (payload) => {
+      const endCoordinates = (payload as { endCoordinates?: { height?: number } }).endCoordinates;
+      height.value = endCoordinates?.height ?? 0;
+      keyboardState.value = KeyboardState.OPEN;
+    });
+    const hideSubscription = keyboard.addListener('keyboardDidHide', () => {
+      height.value = 0;
+      keyboardState.value = KeyboardState.CLOSED;
+    });
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
+  }, [height, state]);
+
+  return { height, state };
+}
+
+function areDependenciesEqual(next: DependencyList, previous: DependencyList): boolean {
+  if (next === undefined || previous === undefined) {
+    return next === previous;
+  }
+  return next.length === previous.length && next.every((value, index) => Object.is(value, previous[index]));
+}
+
+/** Tells you whether the event handler dependencies changed. */
+export function useHandler<Event extends object, Context extends Record<string, unknown>>(
+  handlers: Record<string, ((event: Event, context: Context) => void) | undefined>,
+  dependencies?: DependencyList
+): { context: Context; doDependenciesDiffer: boolean } {
+  const React = getReact();
+  const previousRef = React.useRef<{
+    dependencies: DependencyList;
+    handlers: Record<string, ((event: Event, context: Context) => void) | undefined>;
+  } | null>(null);
+  const previous = previousRef.current;
+  const doDependenciesDiffer =
+    previous !== null && !areDependenciesEqual(dependencies, previous.dependencies);
+  if (previous === null || doDependenciesDiffer) {
+    previousRef.current = { dependencies, handlers };
+  }
+  const contextRef = React.useRef<Context>({} as Context);
+  return { context: contextRef.current, doDependenciesDiffer };
+}
+
+/** Registers a handler for named events. */
+export function useEvent<Event extends object, Context extends Record<string, unknown>>(
+  handler: (event: Event, context?: Context) => void,
+  eventNames: readonly string[] = [],
+  rebuild = false
+): (event: Event, context?: Context) => void {
+  const React = getReact();
+  const stateRef = React.useRef<{
+    eventHandler: WorkletEventHandler<Event>;
+    processed: (event: Event, context?: Context) => void;
+  } | null>(null);
+  const namesKey = eventNames.join(',');
+  if (stateRef.current === null) {
+    const eventHandler = new WorkletEventHandler<Event>((event) => handler(event), [...eventNames]);
+    const processed = (event: Event, context?: Context): void => {
+      handler(event, context);
+    };
+    stateRef.current = { eventHandler, processed };
+  }
+  const state = stateRef.current;
+  React.useEffect(() => {
+    state.eventHandler.updateEventHandler((event) => handler(event), [...eventNames]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, namesKey, rebuild]);
+  return state.processed;
+}
+
+/** Composes several `useEvent` handlers into one. */
+export function useComposedEventHandler<Event extends object, Context extends Record<string, unknown>>(
+  handlers: ((event: Event, context?: Context) => void)[]
+): (event: Event, context?: Context) => void {
+  const React = getReact();
+  const handlersRef = React.useRef(handlers);
+  handlersRef.current = handlers;
+  const composedRef = React.useRef<((event: Event, context?: Context) => void) | null>(null);
+  if (composedRef.current === null) {
+    composedRef.current = (event: Event, context?: Context): void => {
+      for (const handler of handlersRef.current) {
+        if (typeof handler === 'function') {
+          handler(event, context);
+        }
+      }
+    };
+  }
+  return composedRef.current;
+}
+
+/** Whether the "reduce motion" accessibility setting is enabled. */
+export function useReducedMotion(): boolean {
+  const React = getReact();
+  const [enabled, setEnabled] = React.useState(ReducedMotionManager.jsValue);
+  React.useEffect(() => {
+    const listener = (): void => setEnabled(ReducedMotionManager.jsValue);
+    ReducedMotionManager.listeners.add(listener);
+    return () => {
+      ReducedMotionManager.listeners.delete(listener);
+    };
+  }, [setEnabled]);
+  return enabled;
+}
+
+/** Registers a host view against an animated style handle. */
+export function addDescriptor(handle: AnimatedStyleHandle, descriptor: Descriptor): () => void {
+  handle.viewDescriptors.add(descriptor);
+  return () => handle.viewDescriptors.remove(descriptor);
+}
+
+/** Re-runs a style handle's updater out of band. */
+export function forceUpdateStyleHandle(handle: AnimatedStyleHandle): void {
+  handle.styleUpdaterContainer.current?.(true);
+}

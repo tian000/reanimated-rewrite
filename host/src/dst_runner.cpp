@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "reanimated_core/Assert.h"
+#include "reanimated_core/Reanimated/ReanimatedEngine.h"
 #include "reanimated_core/CoreLimits.h"
 #include "reanimated_core/Runtime/BundleModeLoader.h"
 #include "reanimated_core/Runtime/HandleTable.h"
@@ -986,6 +987,93 @@ void verifyLockRanking() {
   assertNoCoreLockHeldForJsi();
 }
 
+class DstMockAdapter final : public RNAdapter {
+ public:
+  void applyPropsOverlay(const std::vector<std::pair<ViewHandle, PropMap>>& batch) override {
+    assertNoCoreLockHeldForJsi();
+    appliedUpdates += batch.size();
+  }
+  void scheduleFrame() override { scheduledFrames += 1; }
+  MeasuredRect measure(int32_t) override { return MeasuredRect{}; }
+  void scrollTo(int32_t, double, double, bool) override {}
+  void dispatchCommand(int32_t, const std::string&, const PropList&) override {}
+  void removeDetachedView(int32_t tag) override {
+    assertNoCoreLockHeldForJsi();
+    removedTags[tag] += 1;
+    RW_ASSERT(removedTags[tag] == 1);
+  }
+  uint64_t appliedUpdates{0};
+  uint64_t scheduledFrames{0};
+  std::unordered_map<int32_t, uint32_t> removedTags{};
+};
+
+void exerciseReanimatedEngine() {
+  using namespace reanimated_core::reanimated;
+  DstMockAdapter adapter;
+  ReanimatedEngine engine(adapter);
+
+  const ViewHandle v1 = engine.overlay().mountView(10);
+  const ViewHandle v2 = engine.overlay().mountView(20);
+  RW_ASSERT(v1.valid() && v2.valid());
+
+  // Mapper fault isolation: throwing mapper faults while sibling succeeds.
+  const uint64_t badId = engine.mappers().registerMapper(1, 0, []() {
+    throw std::runtime_error("intentional mapper fault");
+  });
+  const uint64_t goodId = engine.mappers().registerMapper(1, 1, [&]() {
+    PropMap props;
+    props.emplace("opacity", PropValue(0.5));
+    RW_ASSERT(engine.overlay().stageProps(v1, std::move(props)));
+  });
+  RW_ASSERT(badId != 0 && goodId != 0);
+
+  // CSS transition + mid-flight interruption.
+  CssTransitionSpec cssSpec{};
+  cssSpec.view = v2;
+  cssSpec.property = "translateX";
+  cssSpec.initialValue = 0.0;
+  cssSpec.targetValue = 100.0;
+  cssSpec.durationMs = 200.0;
+  cssSpec.timing.kind = CssTimingKind::Linear;
+  RW_ASSERT(engine.css().startOrInterruptTransition(cssSpec, 0.0));
+
+  // Layout exiting ownership.
+  RW_ASSERT(engine.layout().mountView(30, false));
+  RW_ASSERT(engine.layout().startExiting(30, 0.0, 100.0));
+
+  const FrameTickSummary tick1 = engine.onFrameTick(100.0);
+  RW_ASSERT(tick1.mappersSucceeded == 1);
+  RW_ASSERT(engine.mappers().isFaulted(badId));
+  RW_ASSERT(!engine.mappers().isFaulted(goodId));
+  RW_ASSERT(tick1.viewsFlushed == 2);
+  RW_ASSERT(tick1.detachedViewsRemoved == 1);
+
+  double midVal = -1.0;
+  RW_ASSERT(engine.css().currentValue(20, "translateX", &midVal));
+  RW_ASSERT(midVal > 49.0 && midVal < 51.0);
+
+  // Interrupt from ~50 -> 0 over 100ms; at t=150ms must be ~25 (never jumping to 0).
+  cssSpec.targetValue = 0.0;
+  cssSpec.durationMs = 100.0;
+  RW_ASSERT(engine.css().startOrInterruptTransition(cssSpec, 100.0));
+  (void)engine.onFrameTick(150.0);
+  RW_ASSERT(engine.css().currentValue(20, "translateX", &midVal));
+  RW_ASSERT(midVal > 24.0 && midVal < 26.0);
+
+  // Settled recommit preservation + stale drop on unmount.
+  RW_ASSERT(engine.overlay().settleView(v1));
+  PropMap preserved;
+  RW_ASSERT(engine.overlay().onReactCommit(10, &preserved));
+  RW_ASSERT(preserved.count("opacity") == 1);
+  RW_ASSERT(engine.overlay().unmountView(10));
+  RW_ASSERT(!engine.overlay().stageProps(v1, PropMap{{"opacity", PropValue(1.0)}}));
+  RW_ASSERT(engine.overlay().stats().droppedStaleCount >= 1);
+  std::printf("  reanimated-engine: flushed=%llu removed=%zu staleDrops=%llu\n",
+              static_cast<unsigned long long>(adapter.appliedUpdates),
+              adapter.removedTags.size(),
+              static_cast<unsigned long long>(engine.overlay().stats().droppedStaleCount));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1007,6 +1095,7 @@ int main(int argc, char** argv) {
   exerciseRunLoop();
   exerciseBundleModeLoader();
   exerciseOwnershipDeadlockDetection();
+  exerciseReanimatedEngine();
 
   Prng rng(seed);
   BundleModeMachine bundleSm(8);

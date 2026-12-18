@@ -15,6 +15,11 @@ add_library(reanimated_core STATIC
   src/Frame/FrameStore.cpp
   src/Frame/WorkletRegistry.cpp
   src/Frame/ShareableCell.cpp
+  src/Reanimated/CssEngine.cpp
+  src/Reanimated/LayoutAnimationManager.cpp
+  src/Reanimated/MapperRegistry.cpp
+  src/Reanimated/ReanimatedEngine.cpp
+  src/Reanimated/ViewOverlayStore.cpp
 )
 
 target_include_directories(reanimated_core PUBLIC

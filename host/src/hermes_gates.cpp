@@ -56,6 +56,7 @@
 
 #include "reanimated_core/Adapter/StableApi.h"
 #include "reanimated_core/Assert.h"
+#include "reanimated_core/Reanimated/ReanimatedEngine.h"
 #include "reanimated_core/CoreLimits.h"
 #include "reanimated_core/Frame/Frame.h"
 #include "reanimated_core/Frame/FrameLimits.h"
@@ -1208,6 +1209,213 @@ void gateLargeDataTickChurn() {
       static_cast<long long>(frameBytesPerTick), static_cast<long long>(retainedAfterGc));
 }
 
+// ---------------------------------------------------------------------------
+// Step 3 Reanimated Core Desktop Gates (docs/GATES.md)
+// ---------------------------------------------------------------------------
+
+class GateMockAdapter final : public RNAdapter {
+ public:
+  void applyPropsOverlay(const std::vector<std::pair<ViewHandle, PropMap>>& batch) override {
+    assertNoCoreLockHeldForJsi();
+    RW_ASSERT(!inEventDispatch);
+    flushedBatches += 1;
+    flushedUpdates += batch.size();
+    for (const auto& [handle, props] : batch) {
+      lastApplied[handle.tag] = props;
+    }
+  }
+  void scheduleFrame() override { scheduledFrames += 1; }
+  MeasuredRect measure(int32_t) override { return MeasuredRect{}; }
+  void scrollTo(int32_t, double, double, bool) override {}
+  void dispatchCommand(int32_t, const std::string&, const PropList&) override {}
+  void removeDetachedView(int32_t tag) override {
+    assertNoCoreLockHeldForJsi();
+    removedCounts[tag] += 1;
+    RW_ASSERT(removedCounts[tag] <= 1);
+  }
+
+  bool inEventDispatch{false};
+  uint64_t flushedBatches{0};
+  uint64_t flushedUpdates{0};
+  uint64_t scheduledFrames{0};
+  std::unordered_map<int32_t, PropMap> lastApplied{};
+  std::unordered_map<int32_t, uint32_t> removedCounts{};
+};
+
+void gateReanimatedStaleViewFlood() {
+  using namespace reanimated_core::reanimated;
+  GateMockAdapter adapter;
+  ViewOverlayStore store;
+  const ViewHandle oldHandle = store.mountView(42);
+  RW_ASSERT(store.unmountView(42));
+  const ViewHandle newHandle = store.mountView(42);
+  RW_ASSERT(newHandle.generation > oldHandle.generation);
+
+  constexpr uint32_t kFloodWrites = 5000;
+  for (uint32_t i = 0; i < kFloodWrites; ++i) {
+    RW_ASSERT(!store.stageProps(oldHandle, PropMap{{"opacity", PropValue(0.25)}}));
+  }
+  RW_ASSERT(store.stageProps(newHandle, PropMap{{"opacity", PropValue(0.9)}}));
+  RW_ASSERT(store.flushToAdapter(adapter) == 1);
+  RW_ASSERT(store.stats().droppedStaleCount == kFloodWrites);
+  std::printf("GATE PASS  desktop/reanimated-stale-view-flood (%u stale writes dropped silently, 1 valid flushed)\n",
+              kFloodWrites);
+}
+
+void gateReanimatedCommitLockOrdering() {
+  using namespace reanimated_core::reanimated;
+  GateMockAdapter adapter;
+  ReanimatedEngine engine(adapter);
+  auto detecting = makeEagerHermesRuntime();
+  GuardedRuntime guarded(*detecting, RuntimeKind::UI);
+
+  const ViewHandle v = engine.overlay().mountView(7);
+  std::atomic<bool> stop{false};
+
+  std::thread commitThread([&]() {
+    for (uint32_t i = 0; i < 400; ++i) {
+      PropMap preserved;
+      (void)engine.overlay().onReactCommit(7, &preserved);
+      std::this_thread::yield();
+    }
+    stop.store(true, std::memory_order_release);
+  });
+
+  while (!stop.load(std::memory_order_acquire)) {
+    guarded.withRuntime([&](jsi::Runtime& rt) {
+      assertNoCoreLockHeldForJsi();
+      (void)rt.global();
+    });
+    (void)engine.overlay().stageProps(v, PropMap{{"translateY", PropValue(12.0)}});
+    (void)engine.overlay().flushToAdapter(adapter);
+    (void)engine.overlay().settleView(v);
+  }
+  commitThread.join();
+  guarded.markDestroyed();
+  RW_ASSERT(detecting->overlaps() == 0);
+  std::printf("GATE PASS  desktop/reanimated-commit-lock-ordering (0 lock-rank violations, 0 JSI overlaps)\n");
+}
+
+void gateReanimatedEventReentrancy() {
+  using namespace reanimated_core::reanimated;
+  GateMockAdapter adapter;
+  ViewOverlayStore store;
+  const ViewHandle v = store.mountView(99);
+
+  store.beginEventDispatch();
+  adapter.inEventDispatch = true;
+  RW_ASSERT(store.stageProps(v, PropMap{{"scrollY", PropValue(120.0)}}));
+  // Flushing during event dispatch must be deferred (0 inline flushes).
+  RW_ASSERT(store.flushToAdapter(adapter) == 0);
+  RW_ASSERT(adapter.flushedBatches == 0);
+  adapter.inEventDispatch = false;
+  store.endEventDispatch();
+
+  // Next frame flush succeeds outside event dispatch.
+  RW_ASSERT(store.flushToAdapter(adapter) == 1);
+  RW_ASSERT(adapter.flushedBatches == 1);
+  RW_ASSERT(store.stats().deferredEventWrites == 1);
+  std::printf("GATE PASS  desktop/reanimated-event-reentrancy (0 inline flushes during event, deferred to next frame)\n");
+}
+
+void gateReanimatedMapperFaultIsolation() {
+  using namespace reanimated_core::reanimated;
+  GateMockAdapter adapter;
+  ReanimatedEngine engine(adapter);
+  const ViewHandle goodView = engine.overlay().mountView(1);
+  const ViewHandle faultView = engine.overlay().mountView(2);
+  RW_ASSERT(engine.overlay().stageProps(faultView, PropMap{{"opacity", PropValue(0.75)}}));
+  RW_ASSERT(engine.overlay().flushToAdapter(adapter) == 1);
+
+  const uint64_t badMapper = engine.mappers().registerMapper(10, 0, []() {
+    throw std::runtime_error("worklet ReferenceError: boom");
+  });
+  const uint64_t siblingMapper = engine.mappers().registerMapper(10, 1, [&]() {
+    RW_ASSERT(engine.overlay().stageProps(goodView, PropMap{{"opacity", PropValue(0.42)}}));
+  });
+
+  const FrameTickSummary tick = engine.onFrameTick(16.0);
+  RW_ASSERT(tick.mappersSucceeded == 1);
+  RW_ASSERT(engine.mappers().isFaulted(badMapper));
+  RW_ASSERT(!engine.mappers().isFaulted(siblingMapper));
+  RW_ASSERT(engine.mappers().recentFaults().size() == 1);
+  // Last good props of faultView preserved; siblingMapper updated goodView.
+  RW_ASSERT(std::get<double>(adapter.lastApplied[2]["opacity"].data) == 0.75);
+  RW_ASSERT(std::get<double>(adapter.lastApplied[1]["opacity"].data) == 0.42);
+  std::printf("GATE PASS  desktop/reanimated-mapper-fault-isolation (1 faulted, sibling ran, last good props preserved)\n");
+}
+
+void gateReanimatedLayoutOwnership() {
+  using namespace reanimated_core::reanimated;
+  GateMockAdapter adapter;
+  LayoutAnimationManager mgr;
+
+  for (int32_t tag = 100; tag < 150; ++tag) {
+    RW_ASSERT(mgr.mountView(tag, true, 0.0, 50.0));
+    RW_ASSERT(mgr.startExiting(tag, 25.0, 100.0));
+  }
+  RW_ASSERT(mgr.tick(50.0, adapter) == 0);
+  RW_ASSERT(mgr.tick(125.0, adapter) == 50);
+  // Subsequent ticks and duplicate unmountDirect must never double-remove.
+  RW_ASSERT(mgr.tick(200.0, adapter) == 0);
+  for (int32_t tag = 100; tag < 150; ++tag) {
+    RW_ASSERT(!mgr.unmountDirect(tag));
+    RW_ASSERT(adapter.removedCounts[tag] == 1);
+  }
+  std::printf("GATE PASS  desktop/reanimated-layout-ownership (50 exiting views each removed exactly once)\n");
+}
+
+void gateReanimatedSettledRecommit() {
+  using namespace reanimated_core::reanimated;
+  GateMockAdapter adapter;
+  ViewOverlayStore store;
+  const ViewHandle v = store.mountView(55);
+  RW_ASSERT(store.stageProps(v, PropMap{{"width", PropValue(240.0)}}));
+  RW_ASSERT(store.flushToAdapter(adapter) == 1);
+  RW_ASSERT(store.settleView(v));
+
+  // Multiple subsequent React commits must preserve settled animated props.
+  for (uint32_t commit = 0; commit < 5; ++commit) {
+    PropMap preserved;
+    RW_ASSERT(store.onReactCommit(55, &preserved));
+    RW_ASSERT(std::get<double>(preserved["width"].data) == 240.0);
+  }
+  std::printf("GATE PASS  desktop/reanimated-settled-recommit (settled width=240 preserved across 5 React commits)\n");
+}
+
+void gateReanimatedCssInterruption() {
+  using namespace reanimated_core::reanimated;
+  GateMockAdapter adapter;
+  ReanimatedEngine engine(adapter);
+  const ViewHandle v = engine.overlay().mountView(77);
+
+  CssTransitionSpec spec{};
+  spec.view = v;
+  spec.property = "opacity";
+  spec.initialValue = 0.0;
+  spec.targetValue = 1.0;
+  spec.durationMs = 200.0;
+  spec.timing.kind = CssTimingKind::Linear;
+
+  RW_ASSERT(engine.css().startOrInterruptTransition(spec, 0.0));
+  (void)engine.onFrameTick(100.0); // Halfway: opacity == 0.5
+  double val = -1.0;
+  RW_ASSERT(engine.css().currentValue(77, "opacity", &val));
+  RW_ASSERT(val > 0.49 && val < 0.51);
+
+  // Mid-flight interruption back to 0.0 over 200ms: starts from 0.5 (not 0.0 or 1.0!).
+  spec.targetValue = 0.0;
+  RW_ASSERT(engine.css().startOrInterruptTransition(spec, 100.0));
+  (void)engine.onFrameTick(200.0); // Halfway back: opacity == 0.25
+  RW_ASSERT(engine.css().currentValue(77, "opacity", &val));
+  RW_ASSERT(val > 0.24 && val < 0.26);
+
+  (void)engine.onFrameTick(300.0); // Settled at 0.0
+  RW_ASSERT(engine.css().currentValue(77, "opacity", &val));
+  RW_ASSERT(val == 0.0);
+  std::printf("GATE PASS  desktop/reanimated-css-interruption (0.0 -> 0.5 -> interrupted -> 0.25 -> 0.0)\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1232,6 +1440,13 @@ int main(int argc, char** argv) {
   gateCodeCacheAfterGc();
   gateExternalMemoryPressure();
   gateLargeDataTickChurn();
+  gateReanimatedStaleViewFlood();
+  gateReanimatedCommitLockOrdering();
+  gateReanimatedEventReentrancy();
+  gateReanimatedMapperFaultIsolation();
+  gateReanimatedLayoutOwnership();
+  gateReanimatedSettledRecommit();
+  gateReanimatedCssInterruption();
   std::printf("ALL DESKTOP HERMES GATES PASSED\n");
   return 0;
 }
