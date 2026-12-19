@@ -312,56 +312,29 @@ void UiRuntimeHost::drain(bool frameDue) {
 }
 
 SyncOutcome UiRuntimeHost::runSync(SyncBody body) {
-  SyncOutcome failure;
-  if (!running_.load(std::memory_order_acquire)) {
-    failure.error = "the UI runtime is not running";
-    return failure;
-  }
-  if (onMainThread()) {
-    // Reentrant call from the UI thread: running it inline keeps the ordering the
-    // caller expects (it is already inside the frame it asked for).
-    SyncOutcome outcome;
-    failure.error.clear();
-    reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
-    jsi::Runtime& runtime = access.runtime();
-    try {
-      body(runtime, outcome);
-    } catch (const jsi::JSError& error) {
-      outcome = SyncOutcome();
-      outcome.ok = false;
-      outcome.error = error.getMessage();
-    } catch (const std::exception& error) {
-      outcome = SyncOutcome();
-      outcome.ok = false;
-      outcome.error = error.what();
-    }
+  SyncOutcome outcome;
+  if (!running_.load(std::memory_order_acquire) || guarded_ == nullptr) {
+    outcome.error = "the UI runtime is not running";
     return outcome;
   }
-  auto waiter = std::make_shared<SyncWaiter>();
-  const bool posted = postJob([body, waiter](jsi::Runtime& runtime) {
-    SyncOutcome outcome;
-    try {
-      body(runtime, outcome);
-    } catch (const jsi::JSError& error) {
-      outcome = SyncOutcome();
-      outcome.ok = false;
-      outcome.error = error.getMessage();
-    } catch (const std::exception& error) {
-      outcome = SyncOutcome();
-      outcome.ok = false;
-      outcome.error = error.what();
-    }
-    waiter->complete(std::move(outcome));
-  });
-  if (!posted) {
-    failure.error = "the UI runtime refused the job";
-    return failure;
+  try {
+    // Acquire exclusive ownership of the UI Hermes runtime on the calling thread
+    // (TLA+ OwnershipMachine), so `runOnUISync` runs on the caller's thread with
+    // zero Looper hop latency and full deadlock detection.
+    reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
+    jsi::Runtime& runtime = access.runtime();
+    body(runtime, outcome);
+    executedJobs_.fetch_add(1, std::memory_order_acq_rel);
+  } catch (const jsi::JSError& error) {
+    outcome = SyncOutcome();
+    outcome.ok = false;
+    outcome.error = error.getMessage();
+  } catch (const std::exception& error) {
+    outcome = SyncOutcome();
+    outcome.ok = false;
+    outcome.error = error.what();
   }
-  if (!waiter->wait(kSyncWaitTimeoutMs)) {
-    failure.error = "timed out waiting for the UI runtime";
-    return failure;
-  }
-  return waiter->outcome();
+  return outcome;
 }
 
 // --- WorkerRuntimeHost ------------------------------------------------------
