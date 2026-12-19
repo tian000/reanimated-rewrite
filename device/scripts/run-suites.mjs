@@ -16,6 +16,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
@@ -80,7 +81,143 @@ const startedAt = Date.now();
 const suitesDone = [];
 let hello = null;
 
-const wss = new WebSocketServer({ port });
+const ECHO_TEXT = 'Zażółć gęślą jaźń — 中文字 — 🦄';
+const wsCloseRecords = new Map();
+
+function handleEchoHttp(req, res) {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  const pathname = url.pathname;
+  if (pathname === '/echo/json') {
+    const body = JSON.stringify({ message: ECHO_TEXT, ok: true });
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+    res.end(body);
+    return;
+  }
+  if (pathname === '/echo/text') {
+    const body = Buffer.from(ECHO_TEXT, 'utf8');
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': body.length });
+    res.end(body);
+    return;
+  }
+  if (pathname === '/echo/binary') {
+    const size = Math.max(0, Math.min(4 * 1024 * 1024, Number(url.searchParams.get('size') ?? 1024)));
+    const buf = Buffer.alloc(size);
+    for (let i = 0; i < size; i += 1) buf[i] = i & 0xff;
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': buf.length });
+    res.end(buf);
+    return;
+  }
+  if (pathname === '/echo/status') {
+    const code = Math.max(100, Math.min(599, Number(url.searchParams.get('code') ?? 200)));
+    const body = Buffer.from(`status:${code}`, 'utf8');
+    res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': body.length });
+    res.end(body);
+    return;
+  }
+  if (pathname === '/echo/body') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const buf = Buffer.concat(chunks);
+      res.writeHead(200, {
+        'Content-Type': req.headers['content-type'] ?? 'application/octet-stream',
+        'Content-Length': buf.length,
+      });
+      res.end(buf);
+    });
+    return;
+  }
+  if (pathname === '/echo/delay') {
+    const ms = Math.max(0, Math.min(30_000, Number(url.searchParams.get('ms') ?? 100)));
+    const timer = setTimeout(() => {
+      if (!res.writableEnded) {
+        const body = Buffer.from('delayed', 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/plain', 'Content-Length': body.length });
+        res.end(body);
+      }
+    }, ms);
+    req.on('close', () => clearTimeout(timer));
+    return;
+  }
+  if (pathname === '/echo/redirect') {
+    const to = url.searchParams.get('to') ?? '/echo/text';
+    res.writeHead(302, { Location: to });
+    res.end();
+    return;
+  }
+  if (pathname === '/echo/headers') {
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'X-Custom-Header': 'worklets-test',
+      'X-Multi': ['one', 'two'],
+    });
+    res.end('ok');
+    return;
+  }
+  if (pathname === '/echo/echo-headers') {
+    const body = JSON.stringify(req.headers);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+    res.end(body);
+    return;
+  }
+  if (pathname === '/echo/set-cookie') {
+    res.writeHead(200, { 'Set-Cookie': 'worklets_test=1; Path=/', 'Content-Type': 'text/plain' });
+    res.end('ok');
+    return;
+  }
+  if (pathname === '/echo/chunked') {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Transfer-Encoding': 'chunked' });
+    res.write('chunk-1-');
+    res.write('chunk-2-');
+    res.end('chunk-3');
+    return;
+  }
+  if (pathname === '/echo/latin1') {
+    const buf = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=iso-8859-1', 'Content-Length': buf.length });
+    res.end(buf);
+    return;
+  }
+  if (pathname === '/echo/invalid-utf8') {
+    const buf = Buffer.from([0x61, 0xff, 0xfe, 0x62]);
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': buf.length });
+    res.end(buf);
+    return;
+  }
+  if (pathname === '/echo/ws-close') {
+    const key = url.searchParams.get('key') ?? '';
+    const rec = wsCloseRecords.get(key) ?? null;
+    const body = JSON.stringify(rec);
+    res.writeHead(rec ? 200 : 404, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+    res.end(body);
+    return;
+  }
+  res.writeHead(404, { 'Content-Type': 'text/plain' });
+  res.end('not found');
+}
+
+const server = http.createServer(handleEchoHttp);
+const wss = new WebSocketServer({ noServer: true });
+const echoWss = new WebSocketServer({ noServer: true });
+echoWss.on('connection', (ws, req) => {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  const closeKey = url.searchParams.get('closeKey');
+  ws.on('message', (data, isBinary) => {
+    if (ws.readyState === ws.OPEN) ws.send(data, { binary: isBinary });
+  });
+  ws.on('close', (code, reason) => {
+    if (closeKey) wsCloseRecords.set(closeKey, { code, reason: reason.toString('utf8') });
+  });
+});
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  if (url.pathname === '/echo/ws') {
+    echoWss.handleUpgrade(req, socket, head, (ws) => echoWss.emit('connection', ws, req));
+  } else {
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  }
+});
+server.listen(port);
 console.log(`[driver] listening on ws://0.0.0.0:${port} (${platform}, ${values.library}, impl=${values.impl})`);
 
 const timeout = setTimeout(() => finish({ type: 'error', message: `timed out after ${values['timeout-min']} min` }), Number(values['timeout-min']) * 60_000);
@@ -109,6 +246,8 @@ function finish(result) {
   }
   console.log(`[driver] wrote ${path.relative(process.cwd(), out)} and ${path.relative(process.cwd(), logFile)}`);
   wss.close();
+  echoWss.close();
+  server.close();
   process.exit(result.type === 'done' ? 0 : 1);
 }
 
