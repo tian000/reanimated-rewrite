@@ -830,6 +830,158 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    const prevLayoutBoxRef = React.useRef<{
+      width: number;
+      height: number;
+      left: number;
+      top: number;
+    } | null>(null);
+    const layoutTaskRef = React.useRef<number | null>(null);
+
+    const flatLayoutStyle: Record<string, unknown> = {};
+    for (const item of flattenStyles(props.style)) {
+      if (item !== null && typeof item === 'object') {
+        Object.assign(flatLayoutStyle, item);
+      }
+    }
+    const layoutW = typeof flatLayoutStyle.width === 'number' ? flatLayoutStyle.width : undefined;
+    const layoutH = typeof flatLayoutStyle.height === 'number' ? flatLayoutStyle.height : undefined;
+    const layoutL = typeof flatLayoutStyle.left === 'number' ? flatLayoutStyle.left : undefined;
+    const layoutT = typeof flatLayoutStyle.top === 'number' ? flatLayoutStyle.top : undefined;
+
+    React.useEffect(() => {
+      if (IS_JEST || props.layout === undefined || props.layout === null) {
+        return;
+      }
+      const nextBox = {
+        width: layoutW ?? 0,
+        height: layoutH ?? 0,
+        left: layoutL ?? 0,
+        top: layoutT ?? 0,
+      };
+      const prevBox = prevLayoutBoxRef.current;
+      prevLayoutBoxRef.current = nextBox;
+      if (
+        prevBox === null ||
+        (prevBox.width === nextBox.width &&
+          prevBox.height === nextBox.height &&
+          prevBox.left === nextBox.left &&
+          prevBox.top === nextBox.top)
+      ) {
+        return;
+      }
+      const rawTag = viewTagOf(hostRef.current) ?? findNodeHandle(hostRef.current as never);
+      const mountedTag =
+        typeof rawTag === 'number' && Number.isFinite(rawTag) && rawTag >= 0 ? rawTag : -1;
+      if (mountedTag < 0) {
+        return;
+      }
+      const worklets = tryRequire<{
+        WorkletsModule?: unknown;
+        scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+      }>('react-native-worklets');
+      const scheduleOnUI = worklets?.scheduleOnUI;
+      if (worklets === null || typeof scheduleOnUI !== 'function') {
+        return;
+      }
+      void worklets.WorkletsModule;
+      const layoutInput = props.layout as
+        | ((values: Record<string, unknown>) => {
+            initialValues?: Record<string, unknown>;
+            animations?: StyleProps;
+            callback?: (finished: boolean) => void;
+          })
+        | {
+            build?: () => (values: Record<string, unknown>) => {
+              initialValues?: Record<string, unknown>;
+              animations?: StyleProps;
+              callback?: (finished: boolean) => void;
+            };
+          };
+      const buildFn =
+        typeof layoutInput === 'function'
+          ? layoutInput
+          : typeof layoutInput.build === 'function'
+            ? layoutInput.build()
+            : null;
+      if (buildFn === null) {
+        return;
+      }
+      const spec = buildFn({
+        currentOriginX: prevBox.left,
+        currentOriginY: prevBox.top,
+        currentWidth: prevBox.width,
+        currentHeight: prevBox.height,
+        currentGlobalOriginX: prevBox.left,
+        currentGlobalOriginY: prevBox.top,
+        targetOriginX: nextBox.left,
+        targetOriginY: nextBox.top,
+        targetWidth: nextBox.width,
+        targetHeight: nextBox.height,
+        targetGlobalOriginX: nextBox.left,
+        targetGlobalOriginY: nextBox.top,
+        windowWidth: 400,
+        windowHeight: 800,
+      });
+      if (spec === undefined || spec === null) {
+        return;
+      }
+      if (layoutTaskRef.current !== null) {
+        removeFrameTask(layoutTaskRef.current);
+        layoutTaskRef.current = null;
+      }
+      const mapLayoutProps = (raw: Record<string, unknown>): Record<string, unknown> => {
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(raw)) {
+          if (k === 'originX') {
+            out.left = raw[k];
+          } else if (k === 'originY') {
+            out.top = raw[k];
+          } else {
+            out[k] = raw[k];
+          }
+        }
+        return out;
+      };
+      const initialValues = mapLayoutProps(spec.initialValues ?? {});
+      if (Object.keys(initialValues).length > 0) {
+        scheduleOnUI(uiUpdateEnteringProps, mountedTag, initialValues);
+      }
+      if (spec.animations !== undefined && hasStyleAnimations(spec.animations)) {
+        const styleAnim = withStyleAnimation(spec.animations);
+        let started = false;
+        layoutTaskRef.current = addFrameTask((ts: number) => {
+          if (!started) {
+            started = true;
+            styleAnim.onStart(styleAnim, spec.initialValues ?? {}, ts, null as never);
+          }
+          const done = styleAnim.onFrame(styleAnim, ts);
+          scheduleOnUI(
+            uiUpdateEnteringProps,
+            mountedTag,
+            mapLayoutProps(styleAnim.current as Record<string, unknown>)
+          );
+          if (done) {
+            layoutTaskRef.current = null;
+            if (typeof spec.callback === 'function') {
+              scheduleOnUI(spec.callback, true);
+            }
+            return false;
+          }
+          return true;
+        });
+      } else if (typeof spec.callback === 'function') {
+        scheduleOnUI(spec.callback, true);
+      }
+      return () => {
+        if (layoutTaskRef.current !== null) {
+          removeFrameTask(layoutTaskRef.current);
+          layoutTaskRef.current = null;
+        }
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [layoutW, layoutH, layoutL, layoutT]);
+
     const exitingCopyRef = React.useRef<{
       copy: DomElementLike;
       timer: ReturnType<typeof setTimeout>;
