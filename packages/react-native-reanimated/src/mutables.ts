@@ -261,10 +261,16 @@ function driveAnimation<Value>(
       startPending = undefined;
     }
     const prevValue = mutable._value;
-    const stepFlag = animation as unknown as { __stepCompleted?: boolean };
+    const stepFlag = animation as unknown as {
+      __stepCompleted?: boolean;
+      __pendingStepCallback?: () => void;
+    };
     stepFlag.__stepCompleted = false;
+    stepFlag.__pendingStepCallback = undefined;
     const finished = animation.onFrame(animation, timestamp);
     const syncPoint = finished || Boolean(stepFlag.__stepCompleted);
+    const pendingStepCallback = stepFlag.__pendingStepCallback as (() => void) | undefined;
+    stepFlag.__pendingStepCallback = undefined;
     mutable._value = animation.current as Value;
     syncWriteToNative(mutable);
     if (finished) {
@@ -272,7 +278,6 @@ function driveAnimation<Value>(
       mutableFrameTasks.delete(mutable);
       removeFrameTask(taskId);
       animation.finished = true;
-      animation.callback?.(true, animation.current as never);
     }
     if (
       syncPoint ||
@@ -290,6 +295,16 @@ function driveAnimation<Value>(
           settlingAnimationDepth -= 1;
         }
       }
+    }
+    if (typeof pendingStepCallback === 'function') {
+      if (!IS_JEST) {
+        setTimeout(pendingStepCallback, 16);
+      } else {
+        pendingStepCallback();
+      }
+    }
+    if (finished) {
+      animation.callback?.(true, animation.current as never);
     }
     return !finished;
   });
