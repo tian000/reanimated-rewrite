@@ -122,11 +122,10 @@ export function runOnRuntime<Args extends unknown[], ReturnValue>(
   return schedule as unknown as WorkletFunction<Args, ReturnValue>;
 }
 
-/** Schedules a worklet on the given Worklet Runtime. */
-export function scheduleOnRuntime<Args extends unknown[], ReturnValue>(
+function scheduleOnRuntimeFromRN<Args extends unknown[], ReturnValue>(
   workletRuntime: WorkletRuntime,
   worklet: (...args: Args) => ReturnValue,
-  ...args: Args
+  args: Args
 ): void {
   const onRuntime = (): ReturnValue => {
     'worklet';
@@ -139,11 +138,10 @@ export function scheduleOnRuntime<Args extends unknown[], ReturnValue>(
   );
 }
 
-/** Schedules a worklet on the Worklet Runtime with the given id. */
-export function scheduleOnRuntimeWithId<Args extends unknown[], ReturnValue>(
+function scheduleOnRuntimeWithIdFromRN<Args extends unknown[], ReturnValue>(
   runtimeId: number,
   worklet: (...args: Args) => ReturnValue,
-  ...args: Args
+  args: Args
 ): void {
   const onRuntime = (): ReturnValue => {
     'worklet';
@@ -154,6 +152,84 @@ export function scheduleOnRuntimeWithId<Args extends unknown[], ReturnValue>(
     createSerializable(onRuntime, false),
     captureScheduleStack()
   );
+}
+
+(
+  globalThis as unknown as {
+    __workletsScheduleOnRuntimeRN?: typeof scheduleOnRuntimeFromRN;
+    __workletsScheduleOnRuntimeWithIdRN?: typeof scheduleOnRuntimeWithIdFromRN;
+  }
+).__workletsScheduleOnRuntimeRN = scheduleOnRuntimeFromRN;
+(
+  globalThis as unknown as {
+    __workletsScheduleOnRuntimeWithIdRN?: typeof scheduleOnRuntimeWithIdFromRN;
+  }
+).__workletsScheduleOnRuntimeWithIdRN = scheduleOnRuntimeWithIdFromRN;
+
+/** Schedules a worklet on the given Worklet Runtime. */
+export function scheduleOnRuntime<Args extends unknown[], ReturnValue>(
+  workletRuntime: WorkletRuntime,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __workletsModuleProxy?: {
+      scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
+    };
+    __workletsScheduleOnRuntimeRN?: (
+      rt: WorkletRuntime,
+      fn: (...a: Args) => ReturnValue,
+      a: Args
+    ) => void;
+  };
+  if (g._WORKLET === true) {
+    const runtimeId = (workletRuntime as { runtimeId?: number })?.runtimeId;
+    if (
+      typeof runtimeId === 'number' &&
+      g.__workletsModuleProxy !== undefined &&
+      typeof g.__workletsModuleProxy.scheduleOnRuntimeWithId === 'function'
+    ) {
+      g.__workletsModuleProxy.scheduleOnRuntimeWithId(runtimeId, worklet, args);
+    }
+    return;
+  }
+  if (typeof g.__workletsScheduleOnRuntimeRN === 'function') {
+    g.__workletsScheduleOnRuntimeRN(workletRuntime, worklet, args);
+  }
+}
+
+/** Schedules a worklet on the Worklet Runtime with the given id. */
+export function scheduleOnRuntimeWithId<Args extends unknown[], ReturnValue>(
+  runtimeId: number,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __workletsModuleProxy?: {
+      scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
+    };
+    __workletsScheduleOnRuntimeWithIdRN?: (
+      id: number,
+      fn: (...a: Args) => ReturnValue,
+      a: Args
+    ) => void;
+  };
+  if (g._WORKLET === true) {
+    if (
+      g.__workletsModuleProxy !== undefined &&
+      typeof g.__workletsModuleProxy.scheduleOnRuntimeWithId === 'function'
+    ) {
+      g.__workletsModuleProxy.scheduleOnRuntimeWithId(runtimeId, worklet, args);
+    }
+    return;
+  }
+  if (typeof g.__workletsScheduleOnRuntimeWithIdRN === 'function') {
+    g.__workletsScheduleOnRuntimeWithIdRN(runtimeId, worklet, args);
+  }
 }
 
 /** Runs a worklet on the given Worklet Runtime and returns its value. */
@@ -238,7 +314,11 @@ export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
       typeof WorkletsModule.isRuntimeAlive === 'function' &&
       !WorkletsModule.isRuntimeAlive(runtimeId)
     ) {
-      reject(new Error(kRuntimeAbortedError));
+      reject(
+        new Error(
+          `[Worklets] scheduleOnRuntimeWithId: no worklet runtime found for id ${runtimeId}`
+        )
+      );
       return;
     }
     const id = nextAsyncCallId++;

@@ -1384,6 +1384,25 @@ double WorkletsEngine::numericOf(RuntimeContext& context, const jsi::Value& valu
 std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForFunction(
     RuntimeContext& context, const jsi::Function& function, const std::string& name) {
   jsi::Runtime& runtime = *context.runtime;
+  // A materialized Remote Function crossing a second runtime boundary keeps its
+  // original remoteId and ownerRuntimeId so it never wraps a UI/Worker guard.
+  const jsi::Value isRemote = function.getProperty(runtime, "__remoteFunction");
+  const jsi::Value remoteIdVal = function.getProperty(runtime, "__remoteFunctionId");
+  const jsi::Value remoteRtVal = function.getProperty(runtime, "__remoteRuntimeId");
+  if (isRemote.isBool() && isRemote.getBool() && remoteIdVal.isNumber() && remoteRtVal.isNumber()) {
+    std::shared_ptr<NativeSerializable> existing = mintEmpty(SerializableKind::RemoteFunction);
+    if (existing != nullptr) {
+      const uint32_t remoteId = static_cast<uint32_t>(remoteIdVal.getNumber());
+      const uint32_t ownerRuntimeId = static_cast<uint32_t>(remoteRtVal.getNumber());
+      std::string remoteName = name;
+      RemoteFunctionTable::Info info;
+      if (remoteName.empty() && remoteFunctions_.info(remoteId, info)) {
+        remoteName = info.name;
+      }
+      existing->setRemote(ownerRuntimeId, remoteId, std::move(remoteName));
+      return existing;
+    }
+  }
   // A worklet that is already compiled keeps its identity: the hash is the only
   // reliable marker of a worklet at run time.
   const jsi::Value hashValue = function.getProperty(runtime, "__workletHash");
@@ -3018,7 +3037,8 @@ void WorkletsEngine::dispatchRemoteCall(uint32_t ownerRuntimeId,
 
 bool WorkletsEngine::scheduleOnRuntime(RuntimeContext& caller,
                                        uint32_t runtimeId,
-                                       const jsi::Value& worklet) {
+                                       const jsi::Value& worklet,
+                                       const jsi::Value& args) {
   std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
   if (payload == nullptr && worklet.isObject()) {
     const jsi::Object obj = worklet.getObject(*caller.runtime);
@@ -3030,15 +3050,20 @@ bool WorkletsEngine::scheduleOnRuntime(RuntimeContext& caller,
     refusals_.fetch_add(1, std::memory_order_acq_rel);
     return false;
   }
+  std::shared_ptr<const reanimated_core::Frame> argsFrame;
+  if (args.isObject() && args.getObject(*caller.runtime).isArray(*caller.runtime)) {
+    argsFrame = codec_.encode(caller, args);
+  }
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
-  const bool posted = postToRuntime(runtimeId, [self, payload, runtimeId](jsi::Runtime& runtime) {
-    RuntimeContext* context = self->contextOf(runtimeId);
-    if (context == nullptr || context->runtime != &runtime) {
-      self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
-      return;
-    }
-    (void)self->callSerializable(*context, payload, nullptr);
-  });
+  const bool posted =
+      postToRuntime(runtimeId, [self, payload, runtimeId, argsFrame](jsi::Runtime& runtime) {
+        RuntimeContext* context = self->contextOf(runtimeId);
+        if (context == nullptr || context->runtime != &runtime) {
+          self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+          return;
+        }
+        (void)self->callSerializable(*context, payload, argsFrame);
+      });
   if (posted) {
     scheduledJobs_.fetch_add(1, std::memory_order_acq_rel);
   } else {

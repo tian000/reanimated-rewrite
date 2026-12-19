@@ -295,6 +295,11 @@ void UiRuntimeHost::drain(bool frameDue) {
     (void)runLoop_.runFrame();
     (void)runtime.drainMicrotasks();
     executedJobs_.fetch_add(1, std::memory_order_acq_rel);
+    if (runLoop_.queuedFrameCallbacks() > 0 || runLoop_.queuedFrameFinalizers() > 0) {
+      if (!armChoreographerFrame()) {
+        wakeMainLooper();
+      }
+    }
   }
   uint32_t steps = 0;
   while (steps < kMaxDrainSteps) {
