@@ -102,6 +102,16 @@ Java_com_reanimatedrewrite_reanimated_ReanimatedModule_nativeInstallProxy(JNIEnv
 
 namespace {
 std::atomic<facebook::jsi::Runtime*> gUiRuntime{nullptr};
+
+struct ExitingSnapshot {
+  double x{0.0};
+  double y{0.0};
+  double width{0.0};
+  double height{0.0};
+  double opacity{1.0};
+};
+std::mutex gExitingMu;
+std::unordered_map<int32_t, ExitingSnapshot> gExitingSnapshots;
 }  // namespace
 
 extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_ui(
@@ -178,8 +188,32 @@ extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_u
       *runtime, "_notifyAboutProgress",
       facebook::jsi::Function::createFromHostFunction(
           *runtime, facebook::jsi::PropNameID::forAscii(*runtime, "_notifyAboutProgress"), 2,
-          [](facebook::jsi::Runtime&, const facebook::jsi::Value&, const facebook::jsi::Value*,
-             size_t) { return facebook::jsi::Value::undefined(); }));
+          [](facebook::jsi::Runtime& rt, const facebook::jsi::Value&,
+             const facebook::jsi::Value* args, size_t count) {
+            if (count >= 2 && args[0].isNumber()) {
+              const int32_t tag = static_cast<int32_t>(args[0].getNumber());
+              if (args[1].isNull() || args[1].isUndefined()) {
+                std::lock_guard<std::mutex> guard(gExitingMu);
+                gExitingSnapshots.erase(tag);
+              } else if (args[1].isObject()) {
+                const facebook::jsi::Object obj = args[1].getObject(rt);
+                std::lock_guard<std::mutex> guard(gExitingMu);
+                ExitingSnapshot& snap = gExitingSnapshots[tag];
+                const auto readField = [&](const char* name, double& dst) {
+                  const facebook::jsi::Value v = obj.getProperty(rt, name);
+                  if (v.isNumber()) {
+                    dst = v.getNumber();
+                  }
+                };
+                readField("opacity", snap.opacity);
+                readField("width", snap.width);
+                readField("height", snap.height);
+                readField("left", snap.x);
+                readField("top", snap.y);
+              }
+            }
+            return facebook::jsi::Value::undefined();
+          }));
   runtime->global().setProperty(
       *runtime, "_obtainProp",
       facebook::jsi::Function::createFromHostFunction(
@@ -221,7 +255,20 @@ extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_u
             }
             double rect[6] = {0, 0, 0, 0, 0, 0};
             if (!rnr::platform::JavaBridge::shared().measureView(tag, rect)) {
-              return facebook::jsi::Value::null();
+              std::lock_guard<std::mutex> guard(gExitingMu);
+              const auto it = gExitingSnapshots.find(tag);
+              if (it == gExitingSnapshots.end()) {
+                return facebook::jsi::Value::null();
+              }
+              facebook::jsi::Object props(rt);
+              props.setProperty(rt, "x", facebook::jsi::Value(it->second.x));
+              props.setProperty(rt, "y", facebook::jsi::Value(it->second.y));
+              props.setProperty(rt, "left", facebook::jsi::Value(it->second.x));
+              props.setProperty(rt, "top", facebook::jsi::Value(it->second.y));
+              props.setProperty(rt, "width", facebook::jsi::Value(it->second.width));
+              props.setProperty(rt, "height", facebook::jsi::Value(it->second.height));
+              props.setProperty(rt, "opacity", facebook::jsi::Value(it->second.opacity));
+              return facebook::jsi::Value(std::move(props));
             }
             facebook::jsi::Object props(rt);
             props.setProperty(rt, "x", facebook::jsi::Value(rect[0]));

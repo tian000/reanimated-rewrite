@@ -41,6 +41,16 @@ function uiUpdateEnteringProps(tag: number, updates: Record<string, unknown>): v
   }
 }
 
+function uiClearExitingSnapshot(tag: number): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    _notifyAboutProgress?: (tag: number, value: unknown) => void;
+  };
+  if (typeof g._notifyAboutProgress === 'function') {
+    g._notifyAboutProgress(tag, null);
+  }
+}
+
 /** Upper bound on the animated styles a single view may carry. */
 const MAX_ANIMATED_STYLES = 64;
 
@@ -997,6 +1007,108 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [layoutW, layoutH, layoutL, layoutT]);
+
+    const exitingPropRef = React.useRef<unknown>(props.exiting);
+    exitingPropRef.current = props.exiting;
+    const mountedTagRef = React.useRef<number>(-1);
+    const liveTagNow = viewTagOf(hostRef.current) ?? findNodeHandle(hostRef.current as never);
+    if (typeof liveTagNow === 'number' && Number.isFinite(liveTagNow) && liveTagNow >= 0) {
+      mountedTagRef.current = liveTagNow;
+    }
+
+    React.useEffect(() => {
+      if (IS_JEST) {
+        return;
+      }
+      const rawTag = viewTagOf(hostRef.current) ?? findNodeHandle(hostRef.current as never);
+      if (typeof rawTag === 'number' && Number.isFinite(rawTag) && rawTag >= 0) {
+        mountedTagRef.current = rawTag;
+      }
+      return () => {
+        const exitingInput = exitingPropRef.current as
+          | ((values: Record<string, unknown>) => {
+              initialValues?: Record<string, unknown>;
+              animations?: StyleProps;
+              callback?: (finished: boolean) => void;
+            })
+          | {
+              build?: () => (values: Record<string, unknown>) => {
+                initialValues?: Record<string, unknown>;
+                animations?: StyleProps;
+                callback?: (finished: boolean) => void;
+              };
+            }
+          | null
+          | undefined;
+        const exitTag = mountedTagRef.current;
+        if (exitingInput === undefined || exitingInput === null || exitTag < 0) {
+          return;
+        }
+        const worklets = tryRequire<{
+          WorkletsModule?: unknown;
+          scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+        }>('react-native-worklets');
+        const scheduleOnUI = worklets?.scheduleOnUI;
+        if (worklets === null || typeof scheduleOnUI !== 'function') {
+          return;
+        }
+        void worklets.WorkletsModule;
+        const buildFn =
+          typeof exitingInput === 'function'
+            ? exitingInput
+            : typeof exitingInput.build === 'function'
+              ? exitingInput.build()
+              : null;
+        if (buildFn === null) {
+          return;
+        }
+        const spec = buildFn({
+          currentOriginX: 0,
+          currentOriginY: 0,
+          currentWidth: 100,
+          currentHeight: 100,
+          currentGlobalOriginX: 0,
+          currentGlobalOriginY: 0,
+          windowWidth: 400,
+          windowHeight: 800,
+        });
+        if (spec === undefined || spec === null) {
+          return;
+        }
+        const initialValues = spec.initialValues ?? { opacity: 1 };
+        scheduleOnUI(uiUpdateEnteringProps, exitTag, initialValues);
+        if (spec.animations !== undefined && hasStyleAnimations(spec.animations)) {
+          const styleAnim = withStyleAnimation(spec.animations);
+          let started = false;
+          addFrameTask((ts: number) => {
+            if (!started) {
+              started = true;
+              styleAnim.onStart(styleAnim, initialValues, ts, null as never);
+            }
+            const done = styleAnim.onFrame(styleAnim, ts);
+            scheduleOnUI(
+              uiUpdateEnteringProps,
+              exitTag,
+              styleAnim.current as Record<string, unknown>
+            );
+            if (done) {
+              scheduleOnUI(uiClearExitingSnapshot, exitTag);
+              if (typeof spec.callback === 'function') {
+                scheduleOnUI(spec.callback, true);
+              }
+              return false;
+            }
+            return true;
+          });
+        } else {
+          scheduleOnUI(uiClearExitingSnapshot, exitTag);
+          if (typeof spec.callback === 'function') {
+            scheduleOnUI(spec.callback, true);
+          }
+        }
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const exitingCopyRef = React.useRef<{
       copy: DomElementLike;
