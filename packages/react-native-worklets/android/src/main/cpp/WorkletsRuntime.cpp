@@ -291,12 +291,17 @@ void UiRuntimeHost::drain(bool frameDue) {
   jsi::Runtime& runtime = access.runtime();
   activeRuntime_ = &runtime;
   if (frameDue) {
+    context_.rootTaskId.fetch_add(1, std::memory_order_acq_rel);
     (void)runLoop_.runFrame();
     (void)runtime.drainMicrotasks();
     executedJobs_.fetch_add(1, std::memory_order_acq_rel);
   }
   uint32_t steps = 0;
-  while (steps < kMaxDrainSteps && runLoop_.runOneJob()) {
+  while (steps < kMaxDrainSteps) {
+    context_.rootTaskId.fetch_add(1, std::memory_order_acq_rel);
+    if (!runLoop_.runOneJob()) {
+      break;
+    }
     (void)runtime.drainMicrotasks();
     steps += 1;
     executedJobs_.fetch_add(1, std::memory_order_acq_rel);
@@ -425,6 +430,7 @@ void WorkerRuntimeHost::threadMain(std::shared_ptr<SyncWaiter> ready,
     try {
       reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
       jsi::Runtime& runtime = access.runtime();
+      context_.rootTaskId.fetch_add(1, std::memory_order_acq_rel);
       job(runtime);
       (void)runtime.drainMicrotasks();
       executedJobs_.fetch_add(1, std::memory_order_acq_rel);

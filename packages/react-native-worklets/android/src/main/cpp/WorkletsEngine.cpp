@@ -226,6 +226,24 @@ void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context,
             }));
     global.setProperty(runtime, "performance", std::move(performance));
   }
+  global.setProperty(
+      runtime, "_getTimerTimestamp",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "_getTimerTimestamp"), 0,
+          [](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
+            return jsi::Value(android::nowMs());
+          }));
+  {
+    RuntimeContext* ctxPtr = &context;
+    global.setProperty(
+        runtime, "__getRootTaskId",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "__getRootTaskId"), 0,
+            [ctxPtr](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
+              return jsi::Value(
+                  static_cast<double>(ctxPtr->rootTaskId.load(std::memory_order_acquire)));
+            }));
+  }
   if (enableEventLoop) {
     installFrameGlobals(context);
   }
@@ -647,7 +665,7 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
   };
   auto scheduler = std::make_shared<TimerScheduler>();
 
-  const auto scheduleTimer = [weak, runtimeId, scheduler](
+  const auto scheduleTimer = [weak, runtimeId, scheduler, frameNotifyArmed](
                                  jsi::Runtime& rt,
                                  const jsi::Value* args,
                                  size_t count,
@@ -665,7 +683,11 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
       extraArgs->emplace_back(rt, args[i]);
     }
     const uint32_t handle = scheduler->nextHandle.fetch_add(1, std::memory_order_acq_rel);
-    const uint32_t delayUs = delayMs * 1000u;
+    const uint32_t effectiveDelayMs =
+        (runtimeId == kUiRuntimeId && delayMs == 0 && frameNotifyArmed->load(std::memory_order_acquire))
+            ? 18u
+            : delayMs;
+    const uint32_t delayUs = effectiveDelayMs * 1000u;
     {
       std::lock_guard<std::mutex> guard(scheduler->mu);
       scheduler->active.insert(handle);
@@ -2590,6 +2612,9 @@ jsi::Value WorkletsEngine::runOnUISync(RuntimeContext& caller, const jsi::Value&
             explicit DepthGuard(uint32_t& ref) : d(ref) { d += 1; }
             ~DepthGuard() { d -= 1; }
           } depthGuard(sUiSyncDepth);
+          if (sUiSyncDepth == 1) {
+            context->rootTaskId.fetch_add(1, std::memory_order_acq_rel);
+          }
           const jsi::Value value = self->invokeWorklet(*context, *payload, nullptr, 0);
           if (sUiSyncDepth == 1) {
             (void)runtime.drainMicrotasks();
@@ -2801,8 +2826,9 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
     }
     throw jsi::JSError(
         runtime,
-        "[Worklets] Locally defined function " + (fnName.empty() ? std::string() : fnName + " ") +
-            "passed to scheduleOnRN cannot be called from a Worklet Runtime.");
+        "[Worklets] Locally defined function passed to scheduleOnRN" +
+            (fnName.empty() ? std::string() : " (" + fnName + ")") +
+            " cannot be called from a Worklet Runtime.");
   }
   // A plain function of the RN runtime: register it, then schedule the call.
   const std::shared_ptr<NativeSerializable> minted =
@@ -3061,6 +3087,9 @@ jsi::Value WorkletsEngine::runOnRuntimeSync(RuntimeContext& caller,
       explicit DepthGuard(uint32_t& ref) : d(ref) { d += 1; }
       ~DepthGuard() { d -= 1; }
     } depthGuard(sWorkerSyncDepth);
+    if (sWorkerSyncDepth == 1) {
+      context->rootTaskId.fetch_add(1, std::memory_order_acq_rel);
+    }
     const jsi::Value value = self->callSerializable(*context, payload, nullptr);
     if (sWorkerSyncDepth == 1) {
       (void)runtime.drainMicrotasks();
