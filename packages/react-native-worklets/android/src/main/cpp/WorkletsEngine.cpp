@@ -521,11 +521,12 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
     // Direct native frame scheduler: posts straight to UiRuntimeHost::postFrame
     // without recursing into `__nativeRequestAnimationFrame`, so ReJest's
     // `mockAnimationTimer` advances the mock clock by +16ms exactly once per frame.
+    auto nextNativeRafHandle = std::make_shared<std::atomic<uint32_t>>(1);
     global.setProperty(
         runtime, "__nativeRequestAnimationFrame",
         jsi::Function::createFromHostFunction(
             runtime, jsi::PropNameID::forAscii(runtime, "__nativeRequestAnimationFrame"), 1,
-            [weak, runtimeId, nextRafHandle, cancelledRafMu, cancelledRaf](
+            [weak, runtimeId, nextNativeRafHandle, cancelledRafMu, cancelledRaf](
                 jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
               const std::shared_ptr<WorkletsEngine> engine = weak.lock();
               if (engine == nullptr || count < 1 || !args[0].isObject() ||
@@ -533,7 +534,7 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                 return jsi::Value(0);
               }
               auto callback = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
-              const uint32_t handle = nextRafHandle->fetch_add(1, std::memory_order_acq_rel);
+              const uint32_t handle = nextNativeRafHandle->fetch_add(1, std::memory_order_acq_rel);
               const bool posted = engine->postScheduled(
                   runtimeId, TaskSlot::Frame,
                   [weak, runtimeId, callback, handle, cancelledRafMu, cancelledRaf](
