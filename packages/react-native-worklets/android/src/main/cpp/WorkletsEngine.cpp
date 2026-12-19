@@ -1599,11 +1599,31 @@ jsi::Value WorkletsEngine::materializeSerializable(
       if (serializable->payload() == nullptr) {
         return jsi::Value::undefined();
       }
+      const uint64_t cacheKey =
+          (static_cast<uint64_t>(serializable->handleSlot()) << 32) |
+          static_cast<uint64_t>(serializable->handleGeneration());
+      if (cacheKey != 0) {
+        auto it = context.unpackedCache.find(cacheKey);
+        if (it != context.unpackedCache.end() && it->second != nullptr) {
+          jsi::Value cached = it->second->lock(*context.runtime);
+          if (!cached.isUndefined()) {
+            return cached;
+          }
+          context.unpackedCache.erase(it);
+        }
+      }
       bool decoded = false;
       jsi::Value value = codec_.decode(context, *serializable->payload(), decoded);
       if (!decoded) {
         failedJobs_.fetch_add(1, std::memory_order_acq_rel);
         return jsi::Value::undefined();
+      }
+      if (cacheKey != 0 && value.isObject()) {
+        if (context.unpackedCache.size() > 4096) {
+          context.unpackedCache.clear();
+        }
+        context.unpackedCache[cacheKey] =
+            std::make_shared<jsi::WeakObject>(*context.runtime, value.getObject(*context.runtime));
       }
       return value;
     }

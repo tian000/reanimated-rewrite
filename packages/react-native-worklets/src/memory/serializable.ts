@@ -453,8 +453,8 @@ function cloneObjectUncached(
     );
   }
   const prototype = Object.getPrototypeOf(value) as object | null;
-  if (prototype !== null && prototype !== Object.prototype) {
-    if (answersHostObjectProbe(prototype)) {
+  if (prototype !== Object.prototype) {
+    if (prototype !== null && answersHostObjectProbe(prototype)) {
       return cloneTurboModuleLike(value, prototype, shouldPersistRemote, depth);
     }
     const custom = findCustomSerializable(value);

@@ -424,6 +424,7 @@ void WorkerRuntimeHost::threadMain(std::shared_ptr<SyncWaiter> ready,
     runtime_.reset();
     return;
   }
+  workerThreadId_ = std::this_thread::get_id();
   alive_.store(true, std::memory_order_release);
 
   while (!abortRequested_.load(std::memory_order_acquire)) {
@@ -501,7 +502,7 @@ bool WorkerRuntimeHost::abort() {
 
 bool WorkerRuntimeHost::postJob(std::function<void(jsi::Runtime&)> job) {
   if (!alive_.load(std::memory_order_acquire)) {
-    return false;
+    return std::this_thread::get_id() == workerThreadId_;
   }
   return queue_.push(std::move(job));
 }

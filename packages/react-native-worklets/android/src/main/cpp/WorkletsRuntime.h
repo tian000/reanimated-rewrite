@@ -242,6 +242,7 @@ class WorkerRuntimeHost final {
   std::atomic<bool> alive_{false};
   std::atomic<bool> abortRequested_{false};
   std::atomic<uint64_t> executedJobs_{0};
+  std::thread::id workerThreadId_{};
   BlockingJobQueue queue_{kMaxWorkerQueueJobs};
   std::thread thread_{};
   std::unique_ptr<facebook::jsi::Runtime> runtime_;
