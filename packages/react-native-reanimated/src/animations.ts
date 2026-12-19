@@ -660,11 +660,11 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
       velocity,
       callback,
       reduceMotion: getReduceMotionForAnimation(userConfig.reduceMotion),
-      onStart(nextAnimation, current) {
+      onStart(nextAnimation, current, timestamp) {
         const start = typeof current === 'number' ? current : Number(current) || 0;
         nextAnimation.startValue = start;
         nextAnimation.current = start;
-        nextAnimation.startTime = Date.now();
+        nextAnimation.startTime = timestamp;
         nextAnimation.__normalized = 0;
       },
       onFrame(nextAnimation, timestamp) {
@@ -674,11 +674,11 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
           return false;
         }
         const start = nextAnimation.startValue as number;
-        const v0 = nextAnimation.velocity as number;
+        const v0 = (nextAnimation.velocity as number) / 1000;
         const logDeceleration = Math.log(deceleration);
         let position =
           start + (v0 * (Math.pow(deceleration, elapsed) - 1)) / (logDeceleration === 0 ? 1 : logDeceleration);
-        const currentVelocity = v0 * Math.pow(deceleration, elapsed);
+        const currentVelocity = (nextAnimation.velocity as number) * Math.pow(deceleration, elapsed);
         if (clampRange !== undefined && clampRange.length === 2) {
           const [min, max] = clampRange;
           if (position < min) {
