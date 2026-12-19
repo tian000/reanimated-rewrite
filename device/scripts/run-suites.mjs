@@ -109,7 +109,7 @@ function handleEchoHttp(req, res) {
   }
   if (pathname === '/echo/status') {
     const code = Math.max(100, Math.min(599, Number(url.searchParams.get('code') ?? 200)));
-    const body = Buffer.from(`status:${code}`, 'utf8');
+    const body = Buffer.from(`status ${code}`, 'utf8');
     res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': body.length });
     res.end(body);
     return;
@@ -155,8 +155,8 @@ function handleEchoHttp(req, res) {
   if (pathname === '/echo/headers') {
     res.writeHead(200, {
       'Content-Type': 'text/plain; charset=utf-8',
-      'X-Custom-Header': 'worklets-test',
-      'X-Multi': ['one', 'two'],
+      'X-Dup': ['one', 'two'],
+      'X-Mixed': 'value',
     });
     res.end('ok');
     return;

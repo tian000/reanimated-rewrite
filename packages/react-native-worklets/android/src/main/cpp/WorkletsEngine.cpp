@@ -1262,9 +1262,18 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
       payload = body._bytes;
     } else {
       payload = body;
+      if (typeof payload === 'string' && payload.length > 0 && !this._reqHeaders['content-type']) {
+        this._reqHeaders['content-type'] = 'text/plain;charset=UTF-8';
+      }
     }
+    var uploadTotal = typeof payload === 'string' ? utf8Encode(payload).byteLength : (payload && payload.byteLength ? payload.byteLength : 0);
     g.__workletsHttpSend(this._method, this._url, JSON.stringify(this._reqHeaders), payload, function(res) {
       if (self._aborted) return;
+      if (uploadTotal > 0 && self.upload && typeof self.upload._emit === 'function') {
+        self.upload._emit('progress', { type: 'progress', loaded: uploadTotal, total: uploadTotal, lengthComputable: true });
+        self.upload._emit('load', { type: 'load', loaded: uploadTotal, total: uploadTotal, lengthComputable: true });
+        self.upload._emit('loadend', { type: 'loadend', loaded: uploadTotal, total: uploadTotal, lengthComputable: true });
+      }
       if (res.error) {
         self.readyState = 4;
         self._emit('readystatechange');
