@@ -861,7 +861,11 @@ export function withSequence<T extends AnimatableValue>(
     onStart(nextAnimation, current, timestamp, previousAnimation) {
       const sequence = nextAnimation as SequenceAnimation;
       sequence.animationIndex = 0;
-      first.onStart(nextAnimation, current, timestamp, previousAnimation);
+      if (first !== undefined) {
+        first.onStart(first, current, timestamp, previousAnimation);
+        nextAnimation.current = first.current;
+        nextAnimation.__normalized = first.__normalized;
+      }
     },
     onFrame(nextAnimation, timestamp) {
       const sequence = nextAnimation as SequenceAnimation;
@@ -875,12 +879,15 @@ export function withSequence<T extends AnimatableValue>(
       if (!finished) {
         return false;
       }
+      active.finished = true;
+      active.callback?.(true, active.current as never);
       sequence.animationIndex += 1;
       const next = animations[sequence.animationIndex];
       if (next === undefined) {
         return true;
       }
       next.onStart(next, active.current, timestamp, null);
+      nextAnimation.current = next.current;
       return false;
     },
   };

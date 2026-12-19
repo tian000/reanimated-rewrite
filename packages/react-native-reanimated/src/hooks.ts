@@ -119,7 +119,7 @@ function createHandleState<Style extends StyleProps>(updater: () => Style): Hand
  * Builds the updater that recomputes a style and drives the animations found in
  * it, mirroring the native `styleUpdater` worklet.
  */
-function uiNotifyUpdateProps(tag: number, updates: Record<string, unknown>): void {
+function uiNotifyUpdateProps(tags: number[], updates: Record<string, unknown>): void {
   'worklet';
   const g = globalThis as unknown as {
     _updateProps?: (
@@ -131,7 +131,14 @@ function uiNotifyUpdateProps(tag: number, updates: Record<string, unknown>): voi
     ) => void;
   };
   if (typeof g._updateProps === 'function') {
-    g._updateProps([{ tag, shadowNodeWrapper: { tag }, updates }]);
+    const ops = [];
+    for (let i = 0; i < tags.length; i += 1) {
+      const tag = tags[i];
+      ops.push({ tag, shadowNodeWrapper: { tag }, updates });
+    }
+    if (ops.length > 0) {
+      g._updateProps(ops);
+    }
   }
 }
 
@@ -171,11 +178,19 @@ function createStyleUpdater<Style extends StyleProps>(
         const list =
           descriptors?.shareableViewDescriptors?.value ??
           descriptors?.sharableViewDescriptors?.value;
-        const tag =
-          Array.isArray(list) && list.length > 0 && typeof list[0]?.tag === 'number'
-            ? list[0].tag
-            : -1;
-        worklets.scheduleOnUI(uiNotifyUpdateProps, tag, value as Record<string, unknown>);
+        const tags: number[] = [];
+        if (Array.isArray(list)) {
+          for (let i = 0; i < list.length; i += 1) {
+            const t = list[i]?.tag;
+            if (typeof t === 'number' && t >= 0) {
+              tags.push(t);
+            }
+          }
+        }
+        if (tags.length === 0) {
+          tags.push(-1);
+        }
+        worklets.scheduleOnUI(uiNotifyUpdateProps, tags, value as Record<string, unknown>);
       }
     }
     for (const subscriber of Array.from(state.subscribers)) {

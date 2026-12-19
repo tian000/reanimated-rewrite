@@ -83,7 +83,9 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
           },
           modify(fn?: (prev: unknown) => unknown): void {
             if (typeof fn === 'function') {
-              sync.setBlocking(fn(sync.getBlocking()));
+              const prev = sync.getBlocking();
+              const updated = fn(prev);
+              sync.setBlocking(updated !== undefined ? updated : prev);
             }
           },
         };
@@ -277,7 +279,9 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
     },
     modify(modifier?: (value: Value) => Value, forceUpdate = false): void {
       if (modifier !== undefined) {
-        const updated = modifier(readCurrent());
+        const prev = readCurrent();
+        const result = modifier(prev);
+        const updated = result !== undefined ? result : prev;
         mutable._value = updated;
         if (sync !== null) {
           sync.setBlocking(updated);

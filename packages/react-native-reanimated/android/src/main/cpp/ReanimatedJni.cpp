@@ -133,8 +133,42 @@ extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_u
       *runtime, "_updateProps",
       facebook::jsi::Function::createFromHostFunction(
           *runtime, facebook::jsi::PropNameID::forAscii(*runtime, "_updateProps"), 1,
-          [](facebook::jsi::Runtime&, const facebook::jsi::Value&, const facebook::jsi::Value*,
-             size_t) { return facebook::jsi::Value::undefined(); }));
+          [](facebook::jsi::Runtime& rt, const facebook::jsi::Value&,
+             const facebook::jsi::Value* args, size_t count) {
+            if (count < 1 || !args[0].isObject() || !args[0].getObject(rt).isArray(rt)) {
+              return facebook::jsi::Value::undefined();
+            }
+            const facebook::jsi::Array ops = args[0].getObject(rt).getArray(rt);
+            const facebook::jsi::Value jsonVal = rt.global().getProperty(rt, "JSON");
+            if (!jsonVal.isObject()) {
+              return facebook::jsi::Value::undefined();
+            }
+            const facebook::jsi::Function stringify =
+                jsonVal.getObject(rt).getPropertyAsFunction(rt, "stringify");
+            const size_t n = ops.size(rt);
+            for (size_t i = 0; i < n; ++i) {
+              const facebook::jsi::Value opVal = ops.getValueAtIndex(rt, i);
+              if (!opVal.isObject()) {
+                continue;
+              }
+              const facebook::jsi::Object op = opVal.getObject(rt);
+              const facebook::jsi::Value tagVal = op.getProperty(rt, "tag");
+              const facebook::jsi::Value updVal = op.getProperty(rt, "updates");
+              if (!tagVal.isNumber() || !updVal.isObject()) {
+                continue;
+              }
+              const int32_t tag = static_cast<int32_t>(tagVal.getNumber());
+              if (tag < 0) {
+                continue;
+              }
+              const facebook::jsi::Value strVal = stringify.call(rt, updVal);
+              if (strVal.isString()) {
+                (void)rnr::platform::JavaBridge::shared().updateViewProps(
+                    tag, strVal.getString(rt).utf8(rt));
+              }
+            }
+            return facebook::jsi::Value::undefined();
+          }));
   runtime->global().setProperty(
       *runtime, "_notifyAboutProgress",
       facebook::jsi::Function::createFromHostFunction(
