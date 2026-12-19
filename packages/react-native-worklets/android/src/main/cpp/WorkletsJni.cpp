@@ -180,7 +180,7 @@ Java_com_reanimatedrewrite_worklets_WorkletsHttp_nativeOnWsEvent(
       env->GetByteArrayRegion(binary, 0, len, reinterpret_cast<jbyte*>(bin.data()));
     }
   }
-  android::JavaBridge::shared().dispatchWsEvent(id, kind, code, textStr, bin);
+  rnw::android::JavaBridge::shared().dispatchWsEvent(id, kind, code, textStr, bin);
 }
 
 extern "C" JNIEXPORT void JNICALL
