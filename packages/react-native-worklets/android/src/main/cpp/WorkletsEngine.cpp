@@ -925,6 +925,10 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
             }
             const std::string url = args[0].getString(rt).utf8(rt);
             const std::string protocols = args[1].isString() ? args[1].getString(rt).utf8(rt) : "";
+            const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+            if (engine == nullptr) {
+              return jsi::Value(0);
+            }
             uint64_t wsCbId = 0;
             if (RuntimeContext* callerCtx = engine->contextOf(runtimeId)) {
               wsCbId = callerCtx->nextAsyncCallbackId++;
