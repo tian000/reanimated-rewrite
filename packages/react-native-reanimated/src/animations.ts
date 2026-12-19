@@ -556,39 +556,38 @@ const withSpringImpl = <T extends AnimatableValue>(
           nextAnimation.__normalized = 0;
           return false;
         }
-        const delta = (timestamp - nextAnimation.lastTimestamp) / 1000;
+        const delta = Math.max(0, (timestamp - nextAnimation.lastTimestamp) / 1000);
         nextAnimation.lastTimestamp = timestamp;
-        const x0 = nextAnimation.startValue - target;
+        const x0 =
+          (typeof nextAnimation.current === 'number'
+            ? nextAnimation.current
+            : Number(nextAnimation.current)) - target;
         const v0 = nextAnimation.velocity;
         let position: number;
         let velocity: number;
         if (nextAnimation.zeta < 1) {
-          const envelope = Math.exp(-nextAnimation.zeta * nextAnimation.omega0 * elapsed * 0.001);
-          const cos = Math.cos(nextAnimation.omega1 * elapsed * 0.001);
-          const sin = Math.sin(nextAnimation.omega1 * elapsed * 0.001);
-          position =
-            envelope *
-            (x0 * cos + ((v0 + nextAnimation.zeta * nextAnimation.omega0 * x0) / nextAnimation.omega1) * sin);
+          const envelope = Math.exp(-nextAnimation.zeta * nextAnimation.omega0 * delta);
+          const cos = Math.cos(nextAnimation.omega1 * delta);
+          const sin = Math.sin(nextAnimation.omega1 * delta);
+          const c2 = (v0 + nextAnimation.zeta * nextAnimation.omega0 * x0) / nextAnimation.omega1;
+          position = envelope * (x0 * cos + c2 * sin);
           velocity =
             -nextAnimation.zeta * nextAnimation.omega0 * position +
-            envelope *
-              ((-x0 * nextAnimation.omega1 +
-                ((v0 + nextAnimation.zeta * nextAnimation.omega0 * x0) *
-                  (-nextAnimation.zeta * nextAnimation.omega0)) /
-                  nextAnimation.omega1) *
-                sin +
-                (v0 + nextAnimation.zeta * nextAnimation.omega0 * x0) * cos);
+            envelope * (-x0 * nextAnimation.omega1 * sin + c2 * nextAnimation.omega1 * cos);
         } else if (nextAnimation.zeta === 1) {
-          const decay = Math.exp(-nextAnimation.omega0 * elapsed * 0.001);
-          position = (x0 + (v0 + nextAnimation.omega0 * x0) * elapsed * 0.001) * decay;
-          velocity = (v0 - nextAnimation.omega0 * (v0 + nextAnimation.omega0 * x0) * elapsed * 0.001) * decay;
+          const decay = Math.exp(-nextAnimation.omega0 * delta);
+          position = (x0 + (v0 + nextAnimation.omega0 * x0) * delta) * decay;
+          velocity = (v0 - nextAnimation.omega0 * (v0 + nextAnimation.omega0 * x0) * delta) * decay;
         } else {
           const root = nextAnimation.omega0 * Math.sqrt(nextAnimation.zeta * nextAnimation.zeta - 1);
-          const envelope = Math.exp(-nextAnimation.zeta * nextAnimation.omega0 * elapsed * 0.001);
-          const cosh = Math.cosh(root * elapsed * 0.001);
-          const sinh = Math.sinh(root * elapsed * 0.001);
-          position = envelope * (x0 * cosh + ((v0 + nextAnimation.zeta * nextAnimation.omega0 * x0) / root) * sinh);
-          velocity = -nextAnimation.zeta * nextAnimation.omega0 * position + envelope * root * sinh * 0;
+          const envelope = Math.exp(-nextAnimation.zeta * nextAnimation.omega0 * delta);
+          const cosh = Math.cosh(root * delta);
+          const sinh = Math.sinh(root * delta);
+          const c2 = (v0 + nextAnimation.zeta * nextAnimation.omega0 * x0) / root;
+          position = envelope * (x0 * cosh + c2 * sinh);
+          velocity =
+            -nextAnimation.zeta * nextAnimation.omega0 * position +
+            envelope * root * (x0 * sinh + c2 * cosh);
         }
         nextAnimation.velocity = velocity;
         let current = target + position;
