@@ -839,12 +839,11 @@ const withRepeatImpl = <T extends AnimatableValue>(
         return true;
       }
       const shouldReverse = reverse && repeat.reps % 2 === 1;
-      const nextStart = shouldReverse ? inner.toValue : repeat.startValue;
-      const nextTarget = shouldReverse ? repeat.startValue : inner.toValue;
-      const savedToValue = inner.toValue;
+      const originalTarget = repeat.toValue;
+      const nextStart = shouldReverse ? originalTarget : repeat.startValue;
+      const nextTarget = shouldReverse ? repeat.startValue : originalTarget;
       inner.toValue = nextTarget;
       inner.onStart(inner, nextStart, timestamp, null);
-      inner.toValue = savedToValue;
       repeat.current = inner.current;
       return false;
     },
