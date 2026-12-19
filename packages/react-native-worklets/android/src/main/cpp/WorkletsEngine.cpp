@@ -3349,8 +3349,15 @@ jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
     }
     const jsi::Function function = callee.getObject(callerRuntime).getFunction(callerRuntime);
     const jsi::Value tagged = function.getProperty(callerRuntime, "__remoteFunctionId");
+    const jsi::Value wHash = function.getProperty(callerRuntime, "__workletHash");
     if (tagged.isNumber()) {
       remoteId = static_cast<uint32_t>(tagged.getNumber());
+    } else if (wHash.isNumber()) {
+      workletCallee = mintWorklet(caller, function, false);
+      if (workletCallee == nullptr) {
+        throw jsi::JSError(callerRuntime, "runOnRNSync: could not serialize worklet");
+      }
+      jobKind = RnJobKind::CallCallee;
     } else if (caller.runtimeId == kRnRuntimeId) {
       const std::shared_ptr<NativeSerializable> minted =
           mintRemoteFunction(caller, function, std::string());
@@ -3359,10 +3366,17 @@ jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
       }
       remoteId = minted->remoteId();
     } else {
+      std::string fnName;
+      const jsi::Value nameVal = function.getProperty(callerRuntime, "name");
+      if (nameVal.isString()) {
+        fnName = nameVal.getString(callerRuntime).utf8(callerRuntime);
+      }
       // Never pass a UI/Worker jsi::Function to the RN Hermes runtime (SIGSEGV).
       throw jsi::JSError(
           callerRuntime,
-          "runOnRNSync: cannot call a function defined on a Worklet Runtime on the RN Runtime");
+          "[Worklets] Locally defined function passed to runOnRNSync" +
+              (fnName.empty() ? std::string() : " (" + fnName + ")") +
+              " cannot be called from a Worklet Runtime.");
     }
   }
 
