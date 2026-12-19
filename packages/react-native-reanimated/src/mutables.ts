@@ -260,6 +260,7 @@ function driveAnimation<Value>(
     if (finished) {
       mutable._animation = null;
       mutableFrameTasks.delete(mutable);
+      removeFrameTask(taskId);
       animation.finished = true;
       animation.callback?.(true, animation.current as never);
     }

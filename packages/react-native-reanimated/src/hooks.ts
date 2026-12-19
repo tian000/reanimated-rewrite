@@ -159,7 +159,7 @@ function createStyleUpdater<Style extends StyleProps>(
     }
   };
 
-  const publish = (value: Style, notifyUi = true): void => {
+  const publish = (value: Style, notifyUi = true, syncReact = true): void => {
     state.handle.initial.value = value;
     // The handle doubles as the live style object: `style.opacity` reads the
     // value produced by the last updater run, which is what host components and
@@ -175,7 +175,9 @@ function createStyleUpdater<Style extends StyleProps>(
     for (const key of nextKeys) {
       (state.handle as unknown as Record<string, unknown>)[key] = nextRecord[key];
     }
-    if (!IS_JEST && notifyUi && (running !== null || pendingFrameTasks() > 0) && nextKeys.size > 0) {
+    let notifiedUi = false;
+    const isAnimating = running !== null || pendingFrameTasks() > 0;
+    if (!IS_JEST && notifyUi && isAnimating && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
         const descriptors = (
@@ -200,11 +202,34 @@ function createStyleUpdater<Style extends StyleProps>(
         }
         if (tags.length > 0) {
           worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
+          notifiedUi = true;
         }
       }
     }
-    for (const subscriber of Array.from(state.subscribers)) {
-      subscriber();
+    // During active native animation frames, `_updateProps` applies numeric
+    // geometry/opacity props directly on the UI thread via View.layout/setAlpha;
+    // skipping React re-renders mid-animation for those props avoids Fabric commit
+    // races with `_obtainProp` while preserving React commits for colors/margins/% strings.
+    let allDirectNativeProps = notifiedUi && nextKeys.size > 0;
+    if (allDirectNativeProps) {
+      for (const key of nextKeys) {
+        if (
+          (key !== 'width' &&
+            key !== 'height' &&
+            key !== 'left' &&
+            key !== 'top' &&
+            key !== 'opacity') ||
+          typeof nextRecord[key] !== 'number'
+        ) {
+          allDirectNativeProps = false;
+          break;
+        }
+      }
+    }
+    if (!allDirectNativeProps || syncReact) {
+      for (const subscriber of Array.from(state.subscribers)) {
+        subscriber();
+      }
     }
   };
 
@@ -219,7 +244,7 @@ function createStyleUpdater<Style extends StyleProps>(
     if (!hasStyleAnimations(nextStyle)) {
       running = null;
       pendingStart = null;
-      publish(nextStyle);
+      publish(nextStyle, true, pendingFrameTasks() === 0);
       return;
     }
     const prevAnimation = pendingStart !== null && pendingStart.animation === running ? null : running;
@@ -272,7 +297,7 @@ function createStyleUpdater<Style extends StyleProps>(
           pendingStart = null;
         }
         const finished = running.onFrame(running, timestamp);
-        publish(running.current as Style);
+        publish(running.current as Style, true, finished);
         if (finished) {
           running = null;
           taskId = null;
