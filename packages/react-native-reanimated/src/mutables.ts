@@ -8,9 +8,50 @@
  * `withTiming`/`withSpring`/... assignments.
  */
 import type { AnimationObject, Mutable } from './commonTypes';
-import { addFrameTask } from './internal/frameLoop';
+import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { emitWrite, recordRead } from './internal/subscribers';
+
+let nextMutableId = 1;
+const rnMutablesById = new Map<number, WeakRef<Mutable<unknown>> | Mutable<unknown>>();
+const mutableFrameTasks = new WeakMap<object, number>();
+
+function notifyUiSharedValueWrite(id: number): void {
+  const entry = rnMutablesById.get(id);
+  if (entry === undefined) {
+    return;
+  }
+  const mutable =
+    typeof WeakRef === 'function' && entry instanceof WeakRef
+      ? entry.deref()
+      : (entry as Mutable<unknown>);
+  if (mutable === undefined) {
+    rnMutablesById.delete(id);
+    return;
+  }
+  const sync = (mutable as unknown as { __sync?: SynchronizableLike }).__sync;
+  if (sync !== undefined) {
+    mutable._value = sync.getBlocking();
+  }
+  notifyListeners(mutable);
+  emitWrite(mutable);
+}
+
+/**
+ * Stops any running animation on a mutable without invoking `writeCurrent`,
+ * listeners, or cancellation callbacks (safe for unmount cleanup).
+ */
+export function silentStopAnimation<Value>(mutable: Mutable<Value>): void {
+  const taskId = mutableFrameTasks.get(mutable);
+  if (taskId !== undefined) {
+    removeFrameTask(taskId);
+    mutableFrameTasks.delete(mutable);
+  }
+  if (mutable._animation !== null && mutable._animation !== undefined) {
+    mutable._animation.cancelled = true;
+    mutable._animation = null;
+  }
+}
 
 interface SynchronizableLike<T = unknown> {
   getBlocking(): T;
@@ -57,11 +98,19 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
       },
       pack: (value: object): unknown => {
         'worklet';
-        return (value as { __sync: unknown }).__sync;
+        const v = value as { __sync: unknown; __mutableId?: number; __onUiWrite?: unknown };
+        return { sync: v.__sync, id: v.__mutableId ?? 0, onWrite: v.__onUiWrite };
       },
       unpack: (packed: unknown): object => {
         'worklet';
-        const sync = packed as SynchronizableLike;
+        const box = packed as {
+          sync: SynchronizableLike;
+          id?: number;
+          onWrite?: (id: number) => void;
+        };
+        const sync = box.sync;
+        const mutableId = box.id ?? 0;
+        const onWrite = box.onWrite;
         const listeners: Record<number, (val: unknown) => void> = {};
         const notify = (val: unknown): void => {
           const keys = Object.keys(listeners);
@@ -71,10 +120,20 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
               fn(val);
             }
           }
+          if (mutableId > 0 && typeof onWrite === 'function') {
+            const g = globalThis as unknown as {
+              __workletsModuleProxy?: {
+                scheduleOnRNDirect?: (fn: unknown, a0: unknown) => void;
+              };
+            };
+            g.__workletsModuleProxy?.scheduleOnRNDirect?.(onWrite, mutableId);
+          }
         };
         return {
           _isReanimatedSharedValue: true,
           __sync: sync,
+          __mutableId: mutableId,
+          __onUiWrite: onWrite,
           get value(): unknown {
             return sync.getBlocking();
           },
@@ -180,9 +239,14 @@ function driveAnimation<Value>(
   }
 ): void {
   let startPending = pendingStart;
-  addFrameTask((timestamp: number) => {
+  const prevTask = mutableFrameTasks.get(mutable);
+  if (prevTask !== undefined) {
+    removeFrameTask(prevTask);
+  }
+  const taskId = addFrameTask((timestamp: number) => {
     const animation = mutable._animation;
     if (animation === null || animation === undefined) {
+      mutableFrameTasks.delete(mutable);
       return false;
     }
     if (startPending !== undefined && startPending.animation === animation) {
@@ -194,6 +258,7 @@ function driveAnimation<Value>(
     syncWriteToNative(mutable);
     if (finished) {
       mutable._animation = null;
+      mutableFrameTasks.delete(mutable);
       animation.finished = true;
       animation.callback?.(true, animation.current as never);
     }
@@ -201,6 +266,7 @@ function driveAnimation<Value>(
     emitWrite(mutable);
     return !finished;
   });
+  mutableFrameTasks.set(mutable, taskId);
 }
 
 function startAnimation<Value>(mutable: Mutable<Value>, animation: AnimationObject): void {
@@ -352,12 +418,30 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
     },
   };
   if (sync !== null) {
+    const mutableId = nextMutableId;
+    nextMutableId += 1;
     Object.setPrototypeOf(mutable, SharedValuePrototype);
     Object.defineProperty(mutable, '__sync', {
       value: sync,
       enumerable: false,
       configurable: true,
     });
+    Object.defineProperty(mutable, '__mutableId', {
+      value: mutableId,
+      enumerable: false,
+      configurable: true,
+    });
+    Object.defineProperty(mutable, '__onUiWrite', {
+      value: notifyUiSharedValueWrite,
+      enumerable: false,
+      configurable: true,
+    });
+    rnMutablesById.set(
+      mutableId,
+      typeof WeakRef === 'function'
+        ? new WeakRef(mutable as Mutable<unknown>)
+        : (mutable as Mutable<unknown>)
+    );
   }
   mutables.add(mutable);
   return mutable;

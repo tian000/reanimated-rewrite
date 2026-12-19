@@ -31,7 +31,7 @@ import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
 import { addFrameTask, pendingFrameTasks, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
-import { makeMutable } from './mutables';
+import { makeMutable, silentStopAnimation } from './mutables';
 import { ReducedMotionManager } from './reducedMotion';
 import { makeViewDescriptorsSet } from './ViewDescriptorsSet';
 import { WorkletEventHandler } from './WorkletEventHandler';
@@ -441,6 +441,14 @@ export function useSharedValue<Value>(initialValue: Value | (() => Value)): Shar
       typeof initialValue === 'function' ? (initialValue as () => Value)() : initialValue;
     ref.current = makeMutable(initial);
   }
+  React.useEffect(() => {
+    const sv = ref.current;
+    return () => {
+      if (sv !== null) {
+        silentStopAnimation(sv as unknown as Parameters<typeof silentStopAnimation>[0]);
+      }
+    };
+  }, []);
   return ref.current;
 }
 
