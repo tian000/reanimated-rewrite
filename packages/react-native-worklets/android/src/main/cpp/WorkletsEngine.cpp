@@ -358,17 +358,37 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                       }
                       const jsi::Value ts(android::nowMs());
                       (void)callback->call(target, &ts, static_cast<size_t>(1));
+                      (void)target.drainMicrotasks();
                       return;
                     }
                     (void)callback->call(target);
+                    (void)target.drainMicrotasks();
                   });
               return jsi::Value(static_cast<double>(posted ? handle : 0));
             }));
   };
   installScheduler("requestAnimationFrame", TaskSlot::Frame);
-  installScheduler("requestAnimationFrameFinalizer", TaskSlot::FrameFinalizer);
-  installScheduler("queueMicrotask", TaskSlot::Microtask);
-  installScheduler("setImmediate", TaskSlot::Microtask);
+  if (runtimeId == kUiRuntimeId) {
+    installScheduler("requestAnimationFrameFinalizer", TaskSlot::FrameFinalizer);
+  }
+  // Route `queueMicrotask` through Hermes's native microtask queue so it
+  // interleaves in strict FIFO order with Promise reactions.
+  global.setProperty(
+      runtime, "queueMicrotask",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "queueMicrotask"), 1,
+          [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            if (count < 1 || !args[0].isObject() || !args[0].getObject(rt).isFunction(rt)) {
+              return jsi::Value::undefined();
+            }
+            const jsi::Function promise = rt.global().getPropertyAsFunction(rt, "Promise");
+            const jsi::Value resolved =
+                promise.getPropertyAsFunction(rt, "resolve").callWithThis(rt, promise);
+            const jsi::Object resolvedObj = resolved.getObject(rt);
+            (void)resolvedObj.getPropertyAsFunction(rt, "then")
+                .callWithThis(rt, resolvedObj, args[0]);
+            return jsi::Value::undefined();
+          }));
   global.setProperty(
       runtime, "cancelAnimationFrame",
       jsi::Function::createFromHostFunction(
@@ -383,11 +403,59 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
             return jsi::Value::undefined();
           }));
 
-  // Bounded timers (setTimeout / clearTimeout / setInterval / clearInterval / clearImmediate)
-  // so Worklet Runtimes satisfy the full run-loop API.
+  // Bounded timers (setImmediate / clearImmediate / setTimeout / clearTimeout /
+  // setInterval / clearInterval) sharing `activeTimers` for cancellation.
   auto nextTimerId = std::make_shared<std::atomic<uint32_t>>(1);
   auto timerMu = std::make_shared<std::mutex>();
   auto activeTimers = std::make_shared<std::unordered_set<uint32_t>>();
+
+  global.setProperty(
+      runtime, "setImmediate",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "setImmediate"), 1,
+          [weak, runtimeId, nextTimerId, timerMu, activeTimers](
+              jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+            if (engine == nullptr || count < 1 || !args[0].isObject() ||
+                !args[0].getObject(rt).isFunction(rt)) {
+              return jsi::Value(0);
+            }
+            auto callback =
+                std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+            auto extraArgs = std::make_shared<std::vector<jsi::Value>>();
+            for (size_t i = 1; i < count; ++i) {
+              extraArgs->emplace_back(rt, args[i]);
+            }
+            const uint32_t handle = nextTimerId->fetch_add(1, std::memory_order_acq_rel);
+            {
+              std::lock_guard<std::mutex> guard(*timerMu);
+              activeTimers->insert(handle);
+            }
+            const bool posted = engine->postToRuntime(
+                runtimeId,
+                [callback, extraArgs, handle, timerMu, activeTimers](jsi::Runtime& target) {
+                  {
+                    std::lock_guard<std::mutex> guard(*timerMu);
+                    if (activeTimers->erase(handle) == 0) {
+                      return;
+                    }
+                  }
+                  if (extraArgs->empty()) {
+                    (void)callback->call(target);
+                  } else {
+                    (void)callback->call(
+                        target, static_cast<const jsi::Value*>(extraArgs->data()),
+                        extraArgs->size());
+                  }
+                  (void)target.drainMicrotasks();
+                });
+            if (!posted) {
+              std::lock_guard<std::mutex> guard(*timerMu);
+              activeTimers->erase(handle);
+              return jsi::Value(0);
+            }
+            return jsi::Value(static_cast<double>(handle));
+          }));
 
   const auto installTimer = [&runtime, &global, weak, runtimeId, nextTimerId, timerMu,
                              activeTimers](const char* name, bool repeating) {
@@ -407,17 +475,48 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
               const double rawDelay = (count >= 2 && args[1].isNumber()) ? args[1].getNumber() : 0.0;
               const uint32_t delayMs =
                   rawDelay > 0.0 ? static_cast<uint32_t>(std::min(rawDelay, 60000.0)) : 0u;
+              auto extraArgs = std::make_shared<std::vector<jsi::Value>>();
+              for (size_t i = 2; i < count; ++i) {
+                extraArgs->emplace_back(rt, args[i]);
+              }
               const uint32_t handle = nextTimerId->fetch_add(1, std::memory_order_acq_rel);
               {
                 std::lock_guard<std::mutex> guard(*timerMu);
                 activeTimers->insert(handle);
               }
-              std::thread([weak, runtimeId, callback, delayMs, handle, timerMu, activeTimers,
-                           repeating]() {
+              // Zero-delay one-shot timer posts directly to the runtime's FIFO job
+              // queue (no thread race, deterministic ordering).
+              if (!repeating && delayMs == 0) {
+                const bool posted = engine->postToRuntime(
+                    runtimeId,
+                    [callback, extraArgs, handle, timerMu, activeTimers](jsi::Runtime& target) {
+                      {
+                        std::lock_guard<std::mutex> guard(*timerMu);
+                        if (activeTimers->erase(handle) == 0) {
+                          return;
+                        }
+                      }
+                      if (extraArgs->empty()) {
+                        (void)callback->call(target);
+                      } else {
+                        (void)callback->call(
+                            target, static_cast<const jsi::Value*>(extraArgs->data()),
+                            extraArgs->size());
+                      }
+                      (void)target.drainMicrotasks();
+                    });
+                if (!posted) {
+                  std::lock_guard<std::mutex> guard(*timerMu);
+                  activeTimers->erase(handle);
+                  return jsi::Value(0);
+                }
+                return jsi::Value(static_cast<double>(handle));
+              }
+              std::thread([weak, runtimeId, callback, extraArgs, delayMs, handle, timerMu,
+                           activeTimers, repeating]() {
                 do {
-                  if (delayMs > 0) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
-                  }
+                  const uint32_t sleepMs = delayMs > 0 ? delayMs : 1u;
+                  std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
                   const std::shared_ptr<WorkletsEngine> eng = weak.lock();
                   if (eng == nullptr || !eng->isRuntimeAlive(runtimeId)) {
                     std::lock_guard<std::mutex> guard(*timerMu);
@@ -435,14 +534,22 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                   }
                   const bool posted = eng->postToRuntime(
                       runtimeId,
-                      [callback, handle, timerMu, activeTimers, repeating](jsi::Runtime& target) {
+                      [callback, extraArgs, handle, timerMu, activeTimers, repeating](
+                          jsi::Runtime& target) {
                         if (repeating) {
                           std::lock_guard<std::mutex> guard(*timerMu);
                           if (activeTimers->count(handle) == 0) {
                             return;
                           }
                         }
-                        (void)callback->call(target);
+                        if (extraArgs->empty()) {
+                          (void)callback->call(target);
+                        } else {
+                          (void)callback->call(
+                              target, static_cast<const jsi::Value*>(extraArgs->data()),
+                              extraArgs->size());
+                        }
+                        (void)target.drainMicrotasks();
                       });
                   if (!posted) {
                     std::lock_guard<std::mutex> guard(*timerMu);
@@ -1174,13 +1281,111 @@ jsi::Value WorkletsEngine::materializeBigInt(
   return constructor.call(runtime, jsi::String::createFromUtf8(runtime, digits));
 }
 
-void WorkletsEngine::registerCustomUnpacker(uint32_t typeId,
-                                            std::shared_ptr<NativeSerializable> unpackWorklet) {
+void WorkletsEngine::registerCustomSerializable(
+    uint32_t typeId,
+    std::shared_ptr<NativeSerializable> determineWorklet,
+    std::shared_ptr<NativeSerializable> packWorklet,
+    std::shared_ptr<NativeSerializable> unpackWorklet) {
   if (unpackWorklet == nullptr) {
     return;
   }
   std::lock_guard<std::mutex> guard(customUnpackersMu_);
-  customUnpackers_[typeId] = std::move(unpackWorklet);
+  customUnpackers_[typeId] = CustomSerializableEntry{
+      std::move(determineWorklet), std::move(packWorklet), std::move(unpackWorklet)};
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::tryEncodeCustomSerializable(
+    RuntimeContext& context, const jsi::Object& object) {
+  static thread_local bool inCustomDetermine = false;
+  if (inCustomDetermine) {
+    return nullptr;
+  }
+  jsi::Runtime& runtime = *context.runtime;
+  // Snapshot registered entries without holding `customUnpackersMu_` across JSI (P5).
+  std::vector<std::pair<uint32_t, CustomSerializableEntry>> entries;
+  {
+    std::lock_guard<std::mutex> guard(customUnpackersMu_);
+    entries.reserve(customUnpackers_.size());
+    for (const auto& kv : customUnpackers_) {
+      entries.push_back(kv);
+    }
+  }
+  if (entries.empty()) {
+    return nullptr;
+  }
+  // Skip plain objects (`Object.prototype` / `null`) unless they match; only
+  // non-plain objects (class instances, HostObjects, SharedValues) can be custom.
+  const jsi::Function getProto = runtime.global()
+                                     .getPropertyAsObject(runtime, "Object")
+                                     .getPropertyAsFunction(runtime, "getPrototypeOf");
+  const jsi::Value proto = getProto.call(runtime, jsi::Value(runtime, object));
+  const jsi::Value objProto = runtime.global()
+                                  .getPropertyAsObject(runtime, "Object")
+                                  .getProperty(runtime, "prototype");
+  if (proto.isNull() || proto.isUndefined() || jsi::Value::strictEquals(runtime, proto, objProto)) {
+    return nullptr;
+  }
+  inCustomDetermine = true;
+  struct Guard {
+    ~Guard() { inCustomDetermine = false; }
+  } resetGuard;
+  const jsi::Value arg(runtime, object);
+  for (const auto& [typeId, entry] : entries) {
+    if (entry.determine == nullptr || entry.pack == nullptr ||
+        entry.determine->kind() != SerializableKind::Worklet ||
+        entry.pack->kind() != SerializableKind::Worklet) {
+      continue;
+    }
+    try {
+      const jsi::Value matched = invokeWorklet(context, *entry.determine, &arg, 1);
+      if (matched.isBool() && matched.getBool()) {
+        const jsi::Value packed = invokeWorklet(context, *entry.pack, &arg, 1);
+        return mintCustom(context, packed, typeId);
+      }
+    } catch (const jsi::JSError&) {
+      // A throwing determine predicate does not match this value.
+    }
+  }
+  return nullptr;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForArrayBufferView(
+    RuntimeContext& context, const jsi::Object& object) {
+  jsi::Runtime& runtime = *context.runtime;
+  const jsi::Value ctorVal = object.getProperty(runtime, "constructor");
+  std::string typeName;
+  if (ctorVal.isObject()) {
+    const jsi::Value nameVal = ctorVal.getObject(runtime).getProperty(runtime, "name");
+    if (nameVal.isString()) {
+      typeName = nameVal.getString(runtime).utf8(runtime);
+    }
+  }
+  const jsi::Value bufVal = object.getProperty(runtime, "buffer");
+  const jsi::Value offVal = object.getProperty(runtime, "byteOffset");
+  if (typeName.empty() || !bufVal.isObject() || !bufVal.getObject(runtime).isArrayBuffer(runtime) ||
+      !offVal.isNumber()) {
+    return nullptr;
+  }
+  jsi::ArrayBuffer ab = bufVal.getObject(runtime).getArrayBuffer(runtime);
+  const size_t totalBytes = ab.size(runtime);
+  std::vector<uint8_t> copy(totalBytes);
+  if (totalBytes > 0) {
+    std::memcpy(copy.data(), ab.data(runtime), totalBytes);
+  }
+  const size_t byteOffset = static_cast<size_t>(std::max(0.0, offVal.getNumber()));
+  const jsi::Value elemLenVal = object.getProperty(runtime, "length");
+  const jsi::Value byteLenVal = object.getProperty(runtime, "byteLength");
+  const size_t length = elemLenVal.isNumber()
+                            ? static_cast<size_t>(std::max(0.0, elemLenVal.getNumber()))
+                            : (byteLenVal.isNumber()
+                                   ? static_cast<size_t>(std::max(0.0, byteLenVal.getNumber()))
+                                   : 0u);
+  return mintArrayBufferView(context, std::move(typeName), std::move(copy), byteOffset, length);
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForHostObject(
+    RuntimeContext& context, std::shared_ptr<jsi::HostObject> hostObject) {
+  return mintHostObject(context, std::move(hostObject));
 }
 
 jsi::Value WorkletsEngine::materializeCustom(
@@ -1198,7 +1403,7 @@ jsi::Value WorkletsEngine::materializeCustom(
     std::lock_guard<std::mutex> guard(customUnpackersMu_);
     const auto found = customUnpackers_.find(serializable->customTypeId());
     if (found != customUnpackers_.end()) {
-      nativeUnpacker = found->second;
+      nativeUnpacker = found->second.unpack;
     }
   }
   if (nativeUnpacker != nullptr && nativeUnpacker->kind() == SerializableKind::Worklet) {

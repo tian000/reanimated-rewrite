@@ -181,10 +181,13 @@ std::shared_ptr<const Frame> WorkletsCodec::encode(
   RW_ASSERT(context.runtime != nullptr);
   EncodeRefsScope refsScope(outRefs);
   jsi::Runtime& runtime = *context.runtime;
-  // Fast path: the core bridge encodes every plain value (and a value graph made
-  // only of containers) with its prop-name and cycle machinery.
-  if (std::optional<Frame> plain = context.bridge.encode(runtime, value); plain.has_value()) {
-    return std::make_shared<const Frame>(std::move(*plain));
+  // Fast path: on the RN runtime (where JS `serializable.ts` already routed
+  // custom serializables and ArrayBufferViews) or for primitives, the core
+  // bridge encodes plain graphs in one pass.
+  if (context.runtimeId == kRnRuntimeId || !value.isObject()) {
+    if (std::optional<Frame> plain = context.bridge.encode(runtime, value); plain.has_value()) {
+      return std::make_shared<const Frame>(std::move(*plain));
+    }
   }
   context.encodeFallbacks += 1;
   FrameWriter writer;
@@ -445,27 +448,48 @@ bool WorkletsCodec::writeObject(RuntimeContext& context,
     return writeArray(context, object, writer, depth);
   }
   if (object.isTypedArray(runtime)) {
+    jsi::TypedArray ta = object.getTypedArray(runtime);
+    const size_t offset = ta.byteOffset(runtime);
+    const size_t len = ta.byteLength(runtime);
+    const size_t total = ta.buffer(runtime).size(runtime);
+    if (offset > 0 || len < total) {
+      const std::shared_ptr<NativeSerializable> abv =
+          host_.serializableForArrayBufferView(context, object);
+      if (abv != nullptr && abv->hasHandle()) {
+        recordEncodedRef(abv->handleSlot(), abv->handleGeneration());
+        return writer.writeHandleRef(abv->handleSlot(), abv->handleGeneration(),
+                                     static_cast<uint8_t>(SerializableKind::ArrayBufferView));
+      }
+    }
     return writeTypedArray(context, object, writer);
   }
   if (isInstanceOf(runtime, object, "DataView")) {
-    const jsi::Value bufVal = object.getProperty(runtime, "buffer");
-    const jsi::Value offVal = object.getProperty(runtime, "byteOffset");
-    const jsi::Value lenVal = object.getProperty(runtime, "byteLength");
-    if (!bufVal.isObject() || !bufVal.getObject(runtime).isArrayBuffer(runtime) ||
-        !offVal.isNumber() || !lenVal.isNumber()) {
-      return false;
+    const std::shared_ptr<NativeSerializable> abv =
+        host_.serializableForArrayBufferView(context, object);
+    if (abv != nullptr && abv->hasHandle()) {
+      recordEncodedRef(abv->handleSlot(), abv->handleGeneration());
+      return writer.writeHandleRef(abv->handleSlot(), abv->handleGeneration(),
+                                   static_cast<uint8_t>(SerializableKind::ArrayBufferView));
     }
-    const jsi::ArrayBuffer buffer = bufVal.getObject(runtime).getArrayBuffer(runtime);
-    const size_t offset = static_cast<size_t>(offVal.getNumber());
-    const size_t byteLength = static_cast<size_t>(lenVal.getNumber());
-    const uint8_t* base = buffer.data(runtime);
-    if (byteLength != 0 && (base == nullptr || offset + byteLength > buffer.size(runtime))) {
-      return false;
+    return false;
+  }
+  if (context.runtimeId != kRnRuntimeId) {
+    const std::shared_ptr<NativeSerializable> custom =
+        host_.tryEncodeCustomSerializable(context, object);
+    if (custom != nullptr && custom->hasHandle()) {
+      recordEncodedRef(custom->handleSlot(), custom->handleGeneration());
+      return writer.writeHandleRef(custom->handleSlot(), custom->handleGeneration(),
+                                   static_cast<uint8_t>(SerializableKind::Custom));
     }
-    const char* start = reinterpret_cast<const char*>(base == nullptr ? base : base + offset);
-    return writer.writeTypedArray(reanimated_core::FrameTypedArrayKind::DataView,
-                                  identityOf(runtime, object),
-                                  std::string_view(start, byteLength));
+    if (object.isHostObject(runtime)) {
+      const std::shared_ptr<NativeSerializable> hostRef =
+          host_.serializableForHostObject(context, object.getHostObject(runtime));
+      if (hostRef != nullptr && hostRef->hasHandle()) {
+        recordEncodedRef(hostRef->handleSlot(), hostRef->handleGeneration());
+        return writer.writeHandleRef(hostRef->handleSlot(), hostRef->handleGeneration(),
+                                     static_cast<uint8_t>(SerializableKind::HostObject));
+      }
+    }
   }
   if (object.isArrayBuffer(runtime)) {
     const jsi::ArrayBuffer buffer = object.getArrayBuffer(runtime);

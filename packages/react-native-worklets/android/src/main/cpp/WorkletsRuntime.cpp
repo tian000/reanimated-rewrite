@@ -274,7 +274,13 @@ bool UiRuntimeHost::postFrame(std::function<void(jsi::Runtime&)> callback) {
 }
 
 bool UiRuntimeHost::postFrameFinalizer(std::function<void(jsi::Runtime&)> callback) {
-  return enqueueTask(std::move(callback), TaskSlot::FrameFinalizer);
+  if (!enqueueTask(std::move(callback), TaskSlot::FrameFinalizer)) {
+    return false;
+  }
+  if (!armChoreographerFrame()) {
+    wakeMainLooper();
+  }
+  return true;
 }
 
 void UiRuntimeHost::drain(bool frameDue) {
@@ -286,10 +292,12 @@ void UiRuntimeHost::drain(bool frameDue) {
   activeRuntime_ = &runtime;
   if (frameDue) {
     (void)runLoop_.runFrame();
+    (void)runtime.drainMicrotasks();
     executedJobs_.fetch_add(1, std::memory_order_acq_rel);
   }
   uint32_t steps = 0;
   while (steps < kMaxDrainSteps && runLoop_.runOneJob()) {
+    (void)runtime.drainMicrotasks();
     steps += 1;
     executedJobs_.fetch_add(1, std::memory_order_acq_rel);
   }
@@ -443,6 +451,7 @@ void WorkerRuntimeHost::threadMain(std::shared_ptr<SyncWaiter> ready,
       reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
       jsi::Runtime& runtime = access.runtime();
       job(runtime);
+      (void)runtime.drainMicrotasks();
       executedJobs_.fetch_add(1, std::memory_order_acq_rel);
     } catch (const jsi::JSError& error) {
       reportTaskFailure("worker-task", error.getMessage().c_str());

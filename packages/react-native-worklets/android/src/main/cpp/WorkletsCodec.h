@@ -92,6 +92,18 @@ class CodecHost {
   // Registers a BigInt payload.
   virtual std::shared_ptr<NativeSerializable> serializableForBigInt(
       RuntimeContext& context, const facebook::jsi::Value& value) = 0;
+
+  // Attempts to match a registered custom serializable on UI/Worker runtimes.
+  virtual std::shared_ptr<NativeSerializable> tryEncodeCustomSerializable(
+      RuntimeContext& context, const facebook::jsi::Object& object) = 0;
+
+  // Encodes a TypedArray subrange or DataView with full backing buffer metadata.
+  virtual std::shared_ptr<NativeSerializable> serializableForArrayBufferView(
+      RuntimeContext& context, const facebook::jsi::Object& object) = 0;
+
+  // Preserves a cross-runtime jsi::HostObject (e.g. Nitro BoxedHybridObject).
+  virtual std::shared_ptr<NativeSerializable> serializableForHostObject(
+      RuntimeContext& context, std::shared_ptr<facebook::jsi::HostObject> hostObject) = 0;
 };
 
 class WorkletsCodec {

@@ -162,10 +162,15 @@ jsi::Value WorkletsProxy::get(jsi::Runtime& runtime, const jsi::PropNameID& name
       [engine, runtimeId, key](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args,
                                size_t count) {
         RuntimeContext* context = engine->contextOf(runtimeId);
+        uint32_t effectiveRuntimeId = runtimeId;
         if (context == nullptr || context->runtime != &rt) {
-          throw jsi::JSError(rt, "the Worklet Runtime this proxy belongs to is gone");
+          context = engine->contextOfRuntime(rt);
+          if (context == nullptr) {
+            throw jsi::JSError(rt, "the Worklet Runtime this proxy belongs to is gone");
+          }
+          effectiveRuntimeId = context->runtimeId;
         }
-        return dispatchCall(engine, runtimeId, *context, key, args, count);
+        return dispatchCall(engine, effectiveRuntimeId, *context, key, args, count);
       }));
 
 }
@@ -467,10 +472,14 @@ jsi::Value dispatchMemory(const EnginePtr& engine, RuntimeContext& context, cons
   }
   if (name == "registerCustomSerializable") {
     const uint32_t typeId = static_cast<uint32_t>(numberArg(args, count, 3));
+    const std::shared_ptr<NativeSerializable> determinePayload =
+        engine->resolveReference(context, argAt(runtime, args, count, 0));
+    const std::shared_ptr<NativeSerializable> packPayload =
+        engine->resolveReference(context, argAt(runtime, args, count, 1));
     const std::shared_ptr<NativeSerializable> unpackPayload =
         engine->resolveReference(context, argAt(runtime, args, count, 2));
     if (unpackPayload != nullptr) {
-      engine->registerCustomUnpacker(typeId, unpackPayload);
+      engine->registerCustomSerializable(typeId, determinePayload, packPayload, unpackPayload);
     }
     android::logInfo("custom serializable registered (type id %u)", typeId);
     return jsi::Value::undefined();

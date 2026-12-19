@@ -303,6 +303,8 @@ bool RunLoop::runFrame() RW_EXCLUDES(mu_) {
     assertConsistentLocked();
   }
   runFrameBatch();
+  // Drain microtasks queued by rAF callbacks BEFORE frame finalizers run.
+  drainMicrotasks();
   bool hasFinalizers = false;
   {
     ScopedLock guard(mu_);
