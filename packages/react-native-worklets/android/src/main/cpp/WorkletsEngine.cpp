@@ -479,8 +479,6 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                 next.deadlineUs = now + std::max<uint32_t>(due.intervalUs, 1000u);
                 next.seq = self->nextSeq++;
                 self->queue.push_back(std::move(next));
-              } else {
-                self->active.erase(due.handle);
               }
               hasDue = true;
               break;
@@ -497,10 +495,16 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
               targetRuntimeId,
               [cb = std::move(due.callback), extra = std::move(due.extraArgs),
                handle = due.handle, repeating = due.repeating, self](jsi::Runtime& target) {
-                if (repeating) {
+                {
                   std::lock_guard<std::mutex> guard(self->mu);
-                  if (self->active.count(handle) == 0) {
-                    return;
+                  if (repeating) {
+                    if (self->active.count(handle) == 0) {
+                      return;
+                    }
+                  } else {
+                    if (self->active.erase(handle) == 0) {
+                      return;
+                    }
                   }
                 }
                 if (extra->empty()) {
@@ -2136,7 +2140,7 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
     }
     throw jsi::JSError(
         runtime,
-        "[Worklets] `scheduleOnRN` cannot be called with a function defined on a Worklet Runtime.");
+        "[Worklets] Locally defined function passed to scheduleOnRN cannot be called from a Worklet Runtime.");
   }
   // A plain function of the RN runtime: register it, then schedule the call.
   const std::shared_ptr<NativeSerializable> minted =

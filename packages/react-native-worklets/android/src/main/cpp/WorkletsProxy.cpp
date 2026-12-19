@@ -556,8 +556,14 @@ jsi::Value dispatchScheduling(const EnginePtr& engine, RuntimeContext& context, 
                                     argAt(runtime, args, count, 1));
   }
   if (name == "runOnRuntimeSyncWithId") {
-    return engine->runOnRuntimeSync(context, static_cast<uint32_t>(numberArg(args, count, 0)),
-                                    argAt(runtime, args, count, 1));
+    const uint32_t targetId = static_cast<uint32_t>(numberArg(args, count, 0));
+    if (!engine->isRuntimeAlive(targetId)) {
+      throw jsi::JSError(
+          runtime,
+          "[Worklets] runOnRuntimeSyncWithId: no worklet runtime found for id " +
+              std::to_string(targetId));
+    }
+    return engine->runOnRuntimeSync(context, targetId, argAt(runtime, args, count, 1));
   }
   if (name == "handlePromise") {
     // Settles a promise of this runtime: the resolve/reject may be a plain function
