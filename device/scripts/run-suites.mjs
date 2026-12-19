@@ -208,7 +208,7 @@ const wss = new WebSocketServer({ noServer: true });
 const echoWss = new WebSocketServer({ noServer: true });
 echoWss.on('connection', (ws, req) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-  const closeKey = url.searchParams.get('closeKey');
+  const closeKey = url.searchParams.get('key') ?? url.searchParams.get('closeKey');
   ws.on('message', (data, isBinary) => {
     if (ws.readyState === ws.OPEN) ws.send(data, { binary: isBinary });
   });

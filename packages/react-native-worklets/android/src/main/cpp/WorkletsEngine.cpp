@@ -1354,20 +1354,26 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     var self = this;
     this._id = g.__workletsWsOpen(this.url, protoHeader, function(ev) {
       if (ev.kind === 0) {
+        if (self.readyState !== 0) return;
         self.readyState = 1;
         self.protocol = ev.text || '';
         self._emit('open', { type: 'open' });
       } else if (ev.kind === 1) {
+        if (self.readyState !== 1) return;
         self._emit('message', { type: 'message', data: ev.text });
       } else if (ev.kind === 2) {
-        var data = self.binaryType === 'arraybuffer' ? (ev.binary || new ArrayBuffer(0)) : new Blob([ev.binary || new ArrayBuffer(0)]);
+        if (self.readyState !== 1) return;
+        var ab = ev.binary || new ArrayBuffer(0);
+        var BlobCtor = typeof g.Blob === 'function' ? g.Blob : Blob;
+        var data = self.binaryType === 'arraybuffer' ? ab : new BlobCtor([ab]);
         self._emit('message', { type: 'message', data: data });
       } else if (ev.kind === 3) {
         self._emit('error', { type: 'error', message: ev.text || 'WebSocket error' });
       } else if (ev.kind === 4) {
         if (self.readyState === 3) return;
         self.readyState = 3;
-        self._emit('close', { type: 'close', code: ev.code || 1000, reason: ev.text || '', wasClean: (ev.code || 1000) === 1000 });
+        var closeCode = ev.code || 1000;
+        self._emit('close', { type: 'close', code: closeCode, reason: ev.text || '', wasClean: closeCode !== 1006 });
       }
     });
   }
@@ -1400,8 +1406,18 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
   };
   WebSocket.prototype.close = function(code, reason) {
     if (this.readyState === 2 || this.readyState === 3) return;
+    var wasConnecting = this.readyState === 0;
     this.readyState = 2;
     g.__workletsWsClose(this._id, code !== undefined ? Number(code) : 1000, reason !== undefined ? String(reason) : '');
+    if (wasConnecting) {
+      var self = this;
+      setTimeout(function() {
+        if (self.readyState === 3) return;
+        self._emit('error', { type: 'error', message: 'WebSocket closed before connection established' });
+        self.readyState = 3;
+        self._emit('close', { type: 'close', code: 1006, reason: '', wasClean: false });
+      }, 0);
+    }
   };
 
   function FormData() {
