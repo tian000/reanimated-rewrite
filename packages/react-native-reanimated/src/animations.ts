@@ -665,36 +665,52 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
         nextAnimation.startValue = start;
         nextAnimation.current = start;
         nextAnimation.startTime = timestamp;
+        nextAnimation.lastTimestamp = timestamp;
+        nextAnimation.velocity = velocity;
         nextAnimation.__normalized = 0;
       },
       onFrame(nextAnimation, timestamp) {
-        const elapsed = timestamp - (nextAnimation.startTime as number);
+        const startTime = nextAnimation.startTime as number;
+        const lastTs = (nextAnimation.lastTimestamp as number) ?? startTime;
+        const elapsed = timestamp - startTime;
+        const dt = Math.max(0, timestamp - lastTs);
+        nextAnimation.lastTimestamp = timestamp;
         if (elapsed < 0) {
           nextAnimation.current = nextAnimation.startValue;
           return false;
         }
-        const start = nextAnimation.startValue as number;
-        const v0 = (nextAnimation.velocity as number) / 1000;
-        const logDeceleration = Math.log(deceleration);
-        let position =
-          start + (v0 * (Math.pow(deceleration, elapsed) - 1)) / (logDeceleration === 0 ? 1 : logDeceleration);
-        const currentVelocity = (nextAnimation.velocity as number) * Math.pow(deceleration, elapsed);
+        const kv = Math.pow(deceleration, elapsed / 10);
+        const currentVelocity = (nextAnimation.velocity as number) * kv;
+        nextAnimation.velocity = currentVelocity;
+        let position = (nextAnimation.current as number) + (currentVelocity * dt) / 1000;
         if (clampRange !== undefined && clampRange.length === 2) {
           const [min, max] = clampRange;
           if (position < min) {
             position = min;
+            if (!userConfig.rubberBandEffect) {
+              nextAnimation.current = min;
+              nextAnimation.velocity = 0;
+              nextAnimation.startTime = 0;
+              return true;
+            }
           } else if (position > max) {
             position = max;
+            if (!userConfig.rubberBandEffect) {
+              nextAnimation.current = max;
+              nextAnimation.velocity = 0;
+              nextAnimation.startTime = 0;
+              return true;
+            }
           }
           nextAnimation.toValue = position;
         }
         nextAnimation.current = position;
         nextAnimation.__normalized = normalizeProgress(
           position,
-          start,
+          nextAnimation.startValue as number,
           (nextAnimation.toValue as number) ?? position
         );
-        if (!Number.isFinite(currentVelocity) || Math.abs(currentVelocity) < 1e-3) {
+        if (!Number.isFinite(currentVelocity) || Math.abs(currentVelocity) < 1) {
           nextAnimation.startTime = 0;
           return true;
         }
