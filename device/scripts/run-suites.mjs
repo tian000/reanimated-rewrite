@@ -122,9 +122,11 @@ function handleEchoHttp(req, res) {
       const payload = JSON.stringify({
         method: req.method ?? 'POST',
         contentType: req.headers['content-type'] ?? '',
+        contentLength: req.headers['content-length'] ?? null,
         headers: req.headers,
         body: buf.toString('utf8'),
         byteLength: buf.length,
+        bytes: Array.from(buf),
         base64: buf.toString('base64'),
       });
       res.writeHead(200, {
@@ -195,6 +197,37 @@ function handleEchoHttp(req, res) {
     const malformed = url.searchParams.get('malformed') === '1';
     const buf = Buffer.from(malformed ? [0x93, 0xfa, 0x96, 0x7b, 0x93] : [0x93, 0xfa, 0x96, 0x7b]);
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=shift_jis', 'Content-Length': buf.length });
+    res.end(buf);
+    return;
+  }
+  if (pathname === '/echo/utf8-cases') {
+    const c = url.searchParams.get('case') ?? '';
+    const charsetParam = url.searchParams.get('charset') ?? 'utf-8';
+    const table = {
+      replacement: [0x61, 0xff, 0x62],
+      'valid-prefix': [0xc2, 0x41],
+      truncated: [0xe2, 0x82],
+      overlong: [0xc0, 0xaf],
+      surrogate: [0xed, 0xa0, 0x80],
+      'bom-utf8': [0xef, 0xbb, 0xbf, 0x63, 0x61, 0x66, 0xc3, 0xa9],
+      'bom-utf16le': [0xff, 0xfe, 0x68, 0x00, 0x69, 0x00],
+      'bom-utf16be': [0xfe, 0xff, 0x00, 0x68, 0x00, 0x69],
+      'utf16le-surrogate-pair': [0xff, 0xfe, 0x3d, 0xd8, 0x84, 0xde],
+      'utf16le-lone-surrogate': [0xff, 0xfe, 0x00, 0xd8, 0x69, 0x00],
+      'utf16le-odd-length': [0xff, 0xfe, 0x68, 0x00, 0x69],
+      'four-byte': [0xf0, 0x9f, 0xa6, 0x84],
+    };
+    const arr = table[c];
+    if (!arr) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('unknown case');
+      return;
+    }
+    const buf = Buffer.from(arr);
+    res.writeHead(200, {
+      'Content-Type': `text/plain; charset=${charsetParam}`,
+      'Content-Length': buf.length,
+    });
     res.end(buf);
     return;
   }
