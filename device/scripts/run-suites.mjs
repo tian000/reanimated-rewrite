@@ -248,7 +248,14 @@ const wss = new WebSocketServer({ noServer: true });
 const echoWss = new WebSocketServer({ noServer: true });
 echoWss.on('connection', (ws, req) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-  const closeKey = url.searchParams.get('key') ?? url.searchParams.get('closeKey');
+  const closeKey = url.searchParams.get('record') ?? url.searchParams.get('key') ?? url.searchParams.get('closeKey');
+  const serverCloseCode = url.searchParams.get('close');
+  const serverCloseReason = url.searchParams.get('reason') ?? '';
+  if (serverCloseCode !== null) {
+    setTimeout(() => {
+      if (ws.readyState === ws.OPEN) ws.close(Number(serverCloseCode), serverCloseReason);
+    }, 20);
+  }
   ws.on('message', (data, isBinary) => {
     if (ws.readyState === ws.OPEN) ws.send(data, { binary: isBinary });
   });
