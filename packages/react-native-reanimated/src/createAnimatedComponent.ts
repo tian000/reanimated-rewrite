@@ -8,7 +8,10 @@
  */
 import type { StyleProps } from './commonTypes';
 import { LayoutAnimationType } from './commonTypes';
+import { hasStyleAnimations, withStyleAnimation } from './animations';
 import { isAnimatedProps, isAnimatedStyleHandle, subscribeToAnimatedValue } from './hooks';
+import { addFrameTask, removeFrameTask } from './internal/frameLoop';
+import { IS_JEST, tryRequire } from './internal/runtime';
 import { isSharedValue } from './isSharedValue';
 import {
   configureLayoutAnimationBatch,
@@ -17,6 +20,26 @@ import {
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
 import { findNodeHandle } from './platformFunctions';
 import { logger } from './logger';
+
+function uiUpdateEnteringProps(tag: number, updates: Record<string, unknown>): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    _updateProps?: (
+      operations: Array<{
+        tag: number;
+        shadowNodeWrapper: { tag: number };
+        updates: Record<string, unknown>;
+      }>
+    ) => void;
+    _notifyAboutProgress?: (tag: number, value: Record<string, unknown>) => void;
+  };
+  if (typeof g._updateProps === 'function') {
+    g._updateProps([{ tag, shadowNodeWrapper: { tag }, updates }]);
+  }
+  if (typeof g._notifyAboutProgress === 'function') {
+    g._notifyAboutProgress(tag, updates);
+  }
+}
 
 /** Upper bound on the animated styles a single view may carry. */
 const MAX_ANIMATED_STYLES = 64;
@@ -713,6 +736,99 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [subscriptionKey]);
+
+    React.useEffect(() => {
+      if (IS_JEST || props.entering === undefined || props.entering === null) {
+        return;
+      }
+      const rawTag = viewTagOf(hostRef.current) ?? findNodeHandle(hostRef.current as never);
+      const mountedTag = typeof rawTag === 'number' && Number.isFinite(rawTag) && rawTag >= 0 ? rawTag : -1;
+      if (mountedTag < 0) {
+        return;
+      }
+      const worklets = tryRequire<{
+        WorkletsModule?: unknown;
+        scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+      }>('react-native-worklets');
+      const scheduleOnUI = worklets?.scheduleOnUI;
+      if (worklets === null || typeof scheduleOnUI !== 'function') {
+        return;
+      }
+      void worklets.WorkletsModule;
+      const enteringInput = props.entering as
+        | ((values: Record<string, unknown>) => {
+            initialValues?: Record<string, unknown>;
+            animations?: StyleProps;
+            callback?: (finished: boolean) => void;
+          })
+        | {
+            build?: () => (values: Record<string, unknown>) => {
+              initialValues?: Record<string, unknown>;
+              animations?: StyleProps;
+              callback?: (finished: boolean) => void;
+            };
+          };
+      const buildFn =
+        typeof enteringInput === 'function'
+          ? enteringInput
+          : typeof enteringInput.build === 'function'
+            ? enteringInput.build()
+            : null;
+      if (buildFn === null) {
+        return;
+      }
+      const spec = buildFn({
+        targetOriginX: 0,
+        targetOriginY: 0,
+        targetWidth: 100,
+        targetHeight: 100,
+        targetGlobalOriginX: 0,
+        targetGlobalOriginY: 0,
+        windowWidth: 400,
+        windowHeight: 800,
+      });
+      if (spec === undefined || spec === null) {
+        return;
+      }
+      const initialValues = spec.initialValues ?? {};
+      if (Object.keys(initialValues).length > 0) {
+        scheduleOnUI(uiUpdateEnteringProps, mountedTag, initialValues);
+      }
+      let taskId: number | null = null;
+      if (spec.animations !== undefined && hasStyleAnimations(spec.animations)) {
+        const styleAnim = withStyleAnimation(spec.animations);
+        let started = false;
+        taskId = addFrameTask((ts: number) => {
+          if (!started) {
+            started = true;
+            styleAnim.onStart(styleAnim, initialValues, ts, null as never);
+          }
+          const done = styleAnim.onFrame(styleAnim, ts);
+          scheduleOnUI(
+            uiUpdateEnteringProps,
+            mountedTag,
+            styleAnim.current as Record<string, unknown>
+          );
+          if (done) {
+            taskId = null;
+            if (typeof spec.callback === 'function') {
+              scheduleOnUI(spec.callback, true);
+            }
+            return false;
+          }
+          return true;
+        });
+      } else if (typeof spec.callback === 'function') {
+        scheduleOnUI(spec.callback, true);
+      }
+      return () => {
+        if (taskId !== null) {
+          removeFrameTask(taskId);
+          taskId = null;
+        }
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     const exitingCopyRef = React.useRef<{
       copy: DomElementLike;
