@@ -112,6 +112,21 @@ class JavaBridge {
   // Reads `assets/index.android.bundle` for Bundle Mode Worklet Runtimes.
   bool readBundleAsset(std::vector<uint8_t>& out);
 
+  struct HttpResponse {
+    int32_t status{0};
+    std::string statusText;
+    std::string headersJson;
+    std::vector<uint8_t> body;
+    std::string finalUrl;
+    std::string error;
+  };
+
+  // Performs one blocking HTTP request via `WorkletsHttp.httpRequest`.
+  HttpResponse httpRequest(const std::string& method,
+                           const std::string& url,
+                           const std::string& headersJson,
+                           const std::vector<uint8_t>& body);
+
   // The JavaVM, for JNI entry points that need to attach explicitly.
   [[nodiscard]] JavaVM* vm() const noexcept { return vm_; }
 
@@ -125,9 +140,11 @@ class JavaBridge {
 
   JavaVM* vm_{nullptr};
   jclass moduleClass_{nullptr};  // global reference
+  jclass httpClass_{nullptr};
   jmethodID postToMain_{nullptr};
   jmethodID postToJs_{nullptr};
   jmethodID readBundleAsset_{nullptr};
+  jmethodID httpRequest_{nullptr};
 };
 
 // --- thread identity --------------------------------------------------------

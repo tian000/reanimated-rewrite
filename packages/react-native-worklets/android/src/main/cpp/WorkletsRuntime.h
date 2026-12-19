@@ -201,7 +201,8 @@ class WorkerRuntimeHost final {
   WorkerRuntimeHost(uint32_t runtimeId,
                     std::string name,
                     bool enableEventLoop,
-                    bool abortable);
+                    bool abortable,
+                    bool enableNetworking = true);
   ~WorkerRuntimeHost();
 
   WorkerRuntimeHost(const WorkerRuntimeHost&) = delete;
@@ -223,6 +224,7 @@ class WorkerRuntimeHost final {
   [[nodiscard]] bool alive() const noexcept { return alive_.load(std::memory_order_acquire); }
   [[nodiscard]] bool abortable() const noexcept { return abortable_; }
   [[nodiscard]] bool enableEventLoop() const noexcept { return enableEventLoop_; }
+  [[nodiscard]] bool enableNetworking() const noexcept { return enableNetworking_; }
   [[nodiscard]] RuntimeContext& context() noexcept { return context_; }
   [[nodiscard]] uint64_t executedJobs() const noexcept {
     return executedJobs_.load(std::memory_order_acquire);
@@ -235,6 +237,7 @@ class WorkerRuntimeHost final {
   uint32_t runtimeId_{0};
   std::string name_;
   bool enableEventLoop_{true};
+  bool enableNetworking_{true};
   bool abortable_{false};
   std::atomic<bool> alive_{false};
   std::atomic<bool> abortRequested_{false};

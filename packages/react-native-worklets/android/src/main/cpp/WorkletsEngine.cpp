@@ -200,7 +200,8 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::lookupSerializable(uint32_t 
 
 void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context,
                                            bool isUiRuntime,
-                                           bool enableEventLoop) {
+                                           bool enableEventLoop,
+                                           bool enableNetworking) {
   jsi::Runtime& runtime = *context.runtime;
   jsi::Object global = runtime.global();
   // The three globals the JS layer reads before it does anything else.
@@ -227,6 +228,9 @@ void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context,
   }
   if (enableEventLoop) {
     installFrameGlobals(context);
+  }
+  if (bundleModeEnabled_ && enableEventLoop && enableNetworking) {
+    installNetworkingGlobals(context);
   }
   {
     std::lock_guard<std::mutex> guard(unpackersMu_);
@@ -651,6 +655,446 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
   installClearTimer("clearTimeout");
   installClearTimer("clearInterval");
   installClearTimer("clearImmediate");
+}
+
+void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
+  jsi::Runtime& runtime = *context.runtime;
+  jsi::Object global = runtime.global();
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  const uint32_t runtimeId = context.runtimeId;
+
+  global.setProperty(
+      runtime, "__workletsHttpSend",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "__workletsHttpSend"), 5,
+          [weak, runtimeId](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args,
+                            size_t count) {
+            const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+            if (engine == nullptr || count < 5 || !args[4].isObject() ||
+                !args[4].getObject(rt).isFunction(rt)) {
+              return jsi::Value::undefined();
+            }
+            const std::string method =
+                args[0].isString() ? args[0].getString(rt).utf8(rt) : std::string("GET");
+            const std::string url = args[1].isString() ? args[1].getString(rt).utf8(rt) : std::string();
+            const std::string headersJson =
+                args[2].isString() ? args[2].getString(rt).utf8(rt) : std::string("{}");
+            std::vector<uint8_t> bodyBytes;
+            if (args[3].isString()) {
+              const std::string s = args[3].getString(rt).utf8(rt);
+              bodyBytes.assign(s.begin(), s.end());
+            } else if (args[3].isObject()) {
+              jsi::Object bObj = args[3].getObject(rt);
+              if (bObj.isArrayBuffer(rt)) {
+                jsi::ArrayBuffer ab = bObj.getArrayBuffer(rt);
+                const size_t n = ab.size(rt);
+                bodyBytes.resize(n);
+                if (n > 0) {
+                  std::memcpy(bodyBytes.data(), ab.data(rt), n);
+                }
+              } else if (bObj.isTypedArray(rt)) {
+                jsi::TypedArray ta = bObj.getTypedArray(rt);
+                jsi::ArrayBuffer ab = ta.buffer(rt);
+                const size_t off = ta.byteOffset(rt);
+                const size_t n = ta.byteLength(rt);
+                if (n > 0 && off + n <= ab.size(rt)) {
+                  bodyBytes.resize(n);
+                  std::memcpy(bodyBytes.data(), ab.data(rt) + off, n);
+                }
+              }
+            }
+            auto onDone = std::make_shared<jsi::Function>(args[4].getObject(rt).getFunction(rt));
+            std::thread([weak, runtimeId, method, url, headersJson,
+                         bodyBytes = std::move(bodyBytes), onDone]() {
+              android::JavaBridge::HttpResponse resp =
+                  android::JavaBridge::shared().httpRequest(method, url, headersJson, bodyBytes);
+              const std::shared_ptr<WorkletsEngine> eng = weak.lock();
+              if (eng == nullptr || !eng->isRuntimeAlive(runtimeId)) {
+                return;
+              }
+              auto sharedResp = std::make_shared<android::JavaBridge::HttpResponse>(std::move(resp));
+              (void)eng->postToRuntime(runtimeId, [onDone, sharedResp](jsi::Runtime& target) {
+                jsi::Object res(target);
+                res.setProperty(target, "status", jsi::Value(sharedResp->status));
+                res.setProperty(target, "statusText",
+                                jsi::String::createFromUtf8(target, sharedResp->statusText));
+                res.setProperty(target, "headersJson",
+                                jsi::String::createFromUtf8(target, sharedResp->headersJson));
+                res.setProperty(target, "url",
+                                jsi::String::createFromUtf8(target, sharedResp->finalUrl));
+                res.setProperty(target, "error",
+                                jsi::String::createFromUtf8(target, sharedResp->error));
+                const jsi::Value abCtor = target.global().getProperty(target, "ArrayBuffer");
+                if (abCtor.isObject() && abCtor.getObject(target).isFunction(target)) {
+                  jsi::Value bufVal =
+                      abCtor.getObject(target).getFunction(target).callAsConstructor(
+                          target, jsi::Value(static_cast<double>(sharedResp->body.size())));
+                  if (bufVal.isObject()) {
+                    jsi::ArrayBuffer ab = bufVal.getObject(target).getArrayBuffer(target);
+                    if (!sharedResp->body.empty()) {
+                      std::memcpy(ab.data(target), sharedResp->body.data(),
+                                  sharedResp->body.size());
+                    }
+                    res.setProperty(target, "body", std::move(bufVal));
+                  }
+                }
+                const jsi::Value arg(target, res);
+                (void)onDone->call(target, &arg, static_cast<size_t>(1));
+                (void)target.drainMicrotasks();
+              });
+            }).detach();
+            return jsi::Value::undefined();
+          }));
+
+  // Clean-room Web networking APIs for Worklet Runtimes in Bundle Mode.
+  static constexpr const char* kNetworkingShim = R"JS(
+(function(g) {
+  function utf8Decode(bytes) {
+    var out = '';
+    var i = 0;
+    var n = bytes.length;
+    while (i < n) {
+      var c = bytes[i++];
+      if (c < 0x80) {
+        out += String.fromCharCode(c);
+      } else if ((c & 0xe0) === 0xc0 && i < n) {
+        var c2 = bytes[i++];
+        if ((c2 & 0xc0) === 0x80) {
+          var cp = ((c & 0x1f) << 6) | (c2 & 0x3f);
+          out += cp >= 0x80 ? String.fromCharCode(cp) : '\uFFFD';
+        } else { out += '\uFFFD'; i--; }
+      } else if ((c & 0xf0) === 0xe0 && i + 1 < n) {
+        var b2 = bytes[i++], b3 = bytes[i++];
+        if ((b2 & 0xc0) === 0x80 && (b3 & 0xc0) === 0x80) {
+          var cp3 = ((c & 0x0f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f);
+          out += (cp3 >= 0x800 && (cp3 < 0xd800 || cp3 > 0xdfff)) ? String.fromCharCode(cp3) : '\uFFFD';
+        } else { out += '\uFFFD'; }
+      } else if ((c & 0xf8) === 0xf0 && i + 2 < n) {
+        var d2 = bytes[i++], d3 = bytes[i++], d4 = bytes[i++];
+        if ((d2 & 0xc0) === 0x80 && (d3 & 0xc0) === 0x80 && (d4 & 0xc0) === 0x80) {
+          var cp4 = ((c & 0x07) << 18) | ((d2 & 0x3f) << 12) | ((d3 & 0x3f) << 6) | (d4 & 0x3f);
+          if (cp4 >= 0x10000 && cp4 <= 0x10ffff) {
+            cp4 -= 0x10000;
+            out += String.fromCharCode(0xd800 + (cp4 >> 10), 0xdc00 + (cp4 & 0x3ff));
+          } else { out += '\uFFFD'; }
+        } else { out += '\uFFFD'; }
+      } else {
+        out += '\uFFFD';
+      }
+    }
+    return out;
+  }
+  function utf8Encode(str) {
+    var out = [];
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        var lo = str.charCodeAt(++i);
+        var cp = 0x10000 + (((c - 0xd800) << 10) | (lo - 0xdc00));
+        out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      } else {
+        out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      }
+    }
+    return new Uint8Array(out);
+  }
+  function AbortSignal() {
+    this.aborted = false;
+    this.reason = undefined;
+    this.onabort = null;
+    this._listeners = [];
+  }
+  AbortSignal.prototype.addEventListener = function(type, fn) {
+    if (type === 'abort' && typeof fn === 'function') this._listeners.push(fn);
+  };
+  AbortSignal.prototype.removeEventListener = function(type, fn) {
+    if (type === 'abort') this._listeners = this._listeners.filter(function(f) { return f !== fn; });
+  };
+  AbortSignal.prototype._trigger = function(reason) {
+    if (this.aborted) return;
+    this.aborted = true;
+    this.reason = reason !== undefined ? reason : new Error('Aborted');
+    if (typeof this.onabort === 'function') this.onabort({ type: 'abort' });
+    for (var i = 0; i < this._listeners.length; i++) this._listeners[i]({ type: 'abort' });
+  };
+  function AbortController() {
+    this.signal = new AbortSignal();
+  }
+  AbortController.prototype.abort = function(reason) { this.signal._trigger(reason); };
+
+  function Headers(init) {
+    this._map = {};
+    if (init instanceof Headers) {
+      var self = this;
+      init.forEach(function(v, k) { self.append(k, v); });
+    } else if (Array.isArray(init)) {
+      for (var i = 0; i < init.length; i++) this.append(init[i][0], init[i][1]);
+    } else if (init && typeof init === 'object') {
+      var ks = Object.keys(init);
+      for (var j = 0; j < ks.length; j++) this.set(ks[j], init[ks[j]]);
+    }
+  }
+  Headers.prototype.append = function(k, v) {
+    var key = String(k).toLowerCase();
+    this._map[key] = this._map[key] !== undefined ? this._map[key] + ', ' + String(v) : String(v);
+  };
+  Headers.prototype.set = function(k, v) { this._map[String(k).toLowerCase()] = String(v); };
+  Headers.prototype.get = function(k) { var v = this._map[String(k).toLowerCase()]; return v === undefined ? null : v; };
+  Headers.prototype.has = function(k) { return this._map[String(k).toLowerCase()] !== undefined; };
+  Headers.prototype.delete = function(k) { delete this._map[String(k).toLowerCase()]; };
+  Headers.prototype.forEach = function(cb) {
+    var ks = Object.keys(this._map);
+    for (var i = 0; i < ks.length; i++) cb(this._map[ks[i]], ks[i], this);
+  };
+
+  function Blob(parts, opts) {
+    var chunks = [];
+    var total = 0;
+    if (Array.isArray(parts)) {
+      for (var i = 0; i < parts.length; i++) {
+        var p = parts[i];
+        var u8;
+        if (p instanceof Blob) u8 = p._bytes;
+        else if (p instanceof ArrayBuffer) u8 = new Uint8Array(p);
+        else if (ArrayBuffer.isView(p)) u8 = new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+        else u8 = utf8Encode(String(p));
+        chunks.push(u8);
+        total += u8.byteLength;
+      }
+    }
+    var merged = new Uint8Array(total);
+    var off = 0;
+    for (var j = 0; j < chunks.length; j++) { merged.set(chunks[j], off); off += chunks[j].byteLength; }
+    this._bytes = merged;
+    this.size = total;
+    this.type = opts && opts.type ? String(opts.type).toLowerCase() : '';
+  }
+  Blob.prototype.arrayBuffer = function() {
+    var copy = this._bytes.slice().buffer;
+    return Promise.resolve(copy);
+  };
+  Blob.prototype.text = function() {
+    return Promise.resolve(utf8Decode(this._bytes));
+  };
+
+  function FileReader() {
+    this.readyState = 0;
+    this.result = null;
+    this.error = null;
+    this.onload = null;
+    this.onloadend = null;
+    this.onerror = null;
+    this._listeners = {};
+  }
+  FileReader.EMPTY = 0; FileReader.LOADING = 1; FileReader.DONE = 2;
+  FileReader.prototype.addEventListener = function(t, fn) {
+    if (!this._listeners[t]) this._listeners[t] = [];
+    this._listeners[t].push(fn);
+  };
+  FileReader.prototype._emit = function(t) {
+    var ev = { type: t, target: this };
+    if (typeof this['on' + t] === 'function') this['on' + t](ev);
+    var ls = this._listeners[t] || [];
+    for (var i = 0; i < ls.length; i++) ls[i](ev);
+  };
+  FileReader.prototype.readAsText = function(blob) {
+    var self = this;
+    this.readyState = 1;
+    setTimeout(function() {
+      self.result = blob && blob._bytes ? utf8Decode(blob._bytes) : '';
+      self.readyState = 2;
+      self._emit('load');
+      self._emit('loadend');
+    }, 0);
+  };
+  FileReader.prototype.readAsArrayBuffer = function(blob) {
+    var self = this;
+    this.readyState = 1;
+    setTimeout(function() {
+      self.result = blob && blob._bytes ? blob._bytes.slice().buffer : new ArrayBuffer(0);
+      self.readyState = 2;
+      self._emit('load');
+      self._emit('loadend');
+    }, 0);
+  };
+
+  function XMLHttpRequest() {
+    this.readyState = 0;
+    this.status = 0;
+    this.statusText = '';
+    this.responseType = '';
+    this.responseText = '';
+    this.response = '';
+    this.responseURL = '';
+    this.timeout = 0;
+    this.onreadystatechange = null;
+    this.onload = null;
+    this.onloadend = null;
+    this.onerror = null;
+    this.onabort = null;
+    this.onprogress = null;
+    this.upload = { onprogress: null, addEventListener: function() {} };
+    this._method = 'GET';
+    this._url = '';
+    this._reqHeaders = {};
+    this._respHeaders = {};
+    this._aborted = false;
+    this._listeners = {};
+  }
+  XMLHttpRequest.UNSENT = 0; XMLHttpRequest.OPENED = 1; XMLHttpRequest.HEADERS_RECEIVED = 2;
+  XMLHttpRequest.LOADING = 3; XMLHttpRequest.DONE = 4;
+  XMLHttpRequest.prototype.UNSENT = 0; XMLHttpRequest.prototype.OPENED = 1;
+  XMLHttpRequest.prototype.HEADERS_RECEIVED = 2; XMLHttpRequest.prototype.LOADING = 3;
+  XMLHttpRequest.prototype.DONE = 4;
+  XMLHttpRequest.prototype.addEventListener = function(t, fn) {
+    if (!this._listeners[t]) this._listeners[t] = [];
+    this._listeners[t].push(fn);
+  };
+  XMLHttpRequest.prototype.removeEventListener = function(t, fn) {
+    if (this._listeners[t]) this._listeners[t] = this._listeners[t].filter(function(f) { return f !== fn; });
+  };
+  XMLHttpRequest.prototype._emit = function(t, ev) {
+    var e = ev || { type: t, target: this };
+    if (typeof this['on' + t] === 'function') this['on' + t](e);
+    var ls = this._listeners[t] || [];
+    for (var i = 0; i < ls.length; i++) ls[i](e);
+  };
+  XMLHttpRequest.prototype.open = function(method, url) {
+    this._method = String(method || 'GET').toUpperCase();
+    this._url = String(url || '');
+    this._reqHeaders = {};
+    this._aborted = false;
+    this.readyState = 1;
+    this._emit('readystatechange');
+  };
+  XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
+    var key = String(k).toLowerCase();
+    this._reqHeaders[key] = this._reqHeaders[key] ? this._reqHeaders[key] + ', ' + String(v) : String(v);
+  };
+  XMLHttpRequest.prototype.getResponseHeader = function(k) {
+    var v = this._respHeaders[String(k).toLowerCase()];
+    return v === undefined ? null : v;
+  };
+  XMLHttpRequest.prototype.getAllResponseHeaders = function() {
+    var ks = Object.keys(this._respHeaders);
+    var lines = [];
+    for (var i = 0; i < ks.length; i++) lines.push(ks[i] + ': ' + this._respHeaders[ks[i]]);
+    return lines.length ? lines.join('\r\n') + '\r\n' : '';
+  };
+  XMLHttpRequest.prototype.abort = function() {
+    this._aborted = true;
+    this.readyState = 0;
+    this._emit('abort');
+    this._emit('loadend');
+  };
+  XMLHttpRequest.prototype.send = function(body) {
+    var self = this;
+    var payload = body == null ? '' : (body instanceof Blob ? body._bytes : body);
+    g.__workletsHttpSend(this._method, this._url, JSON.stringify(this._reqHeaders), payload, function(res) {
+      if (self._aborted) return;
+      if (res.error) {
+        self.readyState = 4;
+        self._emit('readystatechange');
+        self._emit('error');
+        self._emit('loadend');
+        return;
+      }
+      self.status = res.status;
+      self.statusText = res.statusText || '';
+      self.responseURL = res.url || self._url;
+      try { self._respHeaders = JSON.parse(res.headersJson || '{}'); } catch (e) { self._respHeaders = {}; }
+      self.readyState = 2;
+      self._emit('readystatechange');
+      self.readyState = 3;
+      self._emit('readystatechange');
+      var buf = res.body || new ArrayBuffer(0);
+      var bytes = new Uint8Array(buf);
+      self._emit('progress', { type: 'progress', loaded: bytes.byteLength, total: bytes.byteLength, lengthComputable: true });
+      if (self.responseType === 'arraybuffer') {
+        self.response = buf;
+      } else if (self.responseType === 'blob') {
+        self.response = new Blob([buf], { type: self.getResponseHeader('content-type') || '' });
+      } else {
+        var text = utf8Decode(bytes);
+        self.responseText = text;
+        self.response = self.responseType === 'json' ? (function() { try { return JSON.parse(text); } catch (e) { return null; } })() : text;
+      }
+      self.readyState = 4;
+      self._emit('readystatechange');
+      self._emit('load');
+      self._emit('loadend');
+    });
+  };
+
+  function Request(input, init) {
+    this.url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+    this.method = (init && init.method ? init.method : (input && input.method ? input.method : 'GET')).toUpperCase();
+    this.headers = new Headers(init && init.headers ? init.headers : (input && input.headers ? input.headers : undefined));
+    this.body = init && init.body !== undefined ? init.body : (input && input.body !== undefined ? input.body : null);
+    this.signal = init && init.signal ? init.signal : null;
+  }
+  function Response(body, init) {
+    this.status = init && init.status !== undefined ? init.status : 200;
+    this.statusText = init && init.statusText !== undefined ? init.statusText : '';
+    this.ok = this.status >= 200 && this.status < 300;
+    this.headers = new Headers(init && init.headers);
+    this.url = init && init.url ? init.url : '';
+    this._body = body instanceof ArrayBuffer ? new Uint8Array(body) : (body instanceof Blob ? body._bytes : utf8Encode(body == null ? '' : String(body)));
+  }
+  Response.prototype.text = function() { return Promise.resolve(utf8Decode(this._body)); };
+  Response.prototype.json = function() { return this.text().then(function(t) { return JSON.parse(t); }); };
+  Response.prototype.arrayBuffer = function() { return Promise.resolve(this._body.slice().buffer); };
+  Response.prototype.blob = function() { return Promise.resolve(new Blob([this._body], { type: this.headers.get('content-type') || '' })); };
+
+  function fetch(input, init) {
+    var req = input instanceof Request ? input : new Request(input, init);
+    return new Promise(function(resolve, reject) {
+      if (req.signal && req.signal.aborted) { reject(req.signal.reason || new Error('Aborted')); return; }
+      var xhr = new XMLHttpRequest();
+      xhr.responseType = 'arraybuffer';
+      xhr.open(req.method, req.url);
+      req.headers.forEach(function(v, k) { xhr.setRequestHeader(k, v); });
+      if (req.signal) {
+        req.signal.addEventListener('abort', function() { xhr.abort(); reject(req.signal.reason || new Error('Aborted')); });
+      }
+      xhr.onload = function() {
+        resolve(new Response(xhr.response, { status: xhr.status, statusText: xhr.statusText, headers: xhr._respHeaders, url: xhr.responseURL }));
+      };
+      xhr.onerror = function() { reject(new TypeError('Network request failed')); };
+      xhr.send(req.body);
+    });
+  }
+
+  function WebSocket(url, protocols) {
+    this.url = String(url || '');
+    this.protocol = '';
+    this.readyState = 0;
+    this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null;
+  }
+  WebSocket.CONNECTING = 0; WebSocket.OPEN = 1; WebSocket.CLOSING = 2; WebSocket.CLOSED = 3;
+  WebSocket.prototype.send = function() {};
+  WebSocket.prototype.close = function() { this.readyState = 3; };
+
+  g.AbortSignal = AbortSignal;
+  g.AbortController = AbortController;
+  g.Headers = Headers;
+  g.Blob = Blob;
+  g.FileReader = FileReader;
+  g.XMLHttpRequest = XMLHttpRequest;
+  g.Request = Request;
+  g.Response = Response;
+  g.fetch = fetch;
+  g.WebSocket = WebSocket;
+})(globalThis);
+)JS";
+  try {
+    (void)runtime.evaluateJavaScript(
+        std::make_shared<jsi::StringBuffer>(kNetworkingShim), "worklets-networking.js");
+  } catch (const jsi::JSError& err) {
+    android::logError("installNetworkingGlobals failed: %s", err.getMessage().c_str());
+  }
 }
 
 void WorkletsEngine::installProxyObject(RuntimeContext& context) {
@@ -2496,7 +2940,8 @@ uint32_t WorkletsEngine::createWorkerRuntime(RuntimeContext& caller,
                                              const jsi::Value& initializer,
                                              bool enableEventLoop,
                                              bool enableLocking,
-                                             bool abortable) {
+                                             bool abortable,
+                                             bool enableNetworking) {
   jsi::Runtime& runtime = *caller.runtime;
   if (enableEventLoop && !enableLocking) {
     throw jsi::JSError(runtime,
@@ -2522,7 +2967,7 @@ uint32_t WorkletsEngine::createWorkerRuntime(RuntimeContext& caller,
     }
     entry->runtimeId = nextWorkerRuntimeId_++;
     entry->host = std::make_shared<WorkerRuntimeHost>(entry->runtimeId, entry->name,
-                                                      enableEventLoop, abortable);
+                                                      enableEventLoop, abortable, enableNetworking);
     // Published before the thread starts, so the worker's own onReady callback can
     // resolve its context through contextOf().
     workers_.push_back(entry);
@@ -2582,16 +3027,18 @@ void WorkletsEngine::prepareWorkerRuntimeFromRuntime(
     return;
   }
   bool enableEventLoop = true;
+  bool enableNetworking = true;
   {
     std::lock_guard<std::mutex> guard(workersMu_);
     for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
       if (entry->runtimeId == runtimeId && entry->host != nullptr) {
         enableEventLoop = entry->host->enableEventLoop();
+        enableNetworking = entry->host->enableNetworking();
         break;
       }
     }
   }
-  installRuntimeGlobals(*context, false, enableEventLoop);
+  installRuntimeGlobals(*context, false, enableEventLoop, enableNetworking);
   if (initializer != nullptr) {
     (void)callSerializable(*context, initializer, nullptr);
   }

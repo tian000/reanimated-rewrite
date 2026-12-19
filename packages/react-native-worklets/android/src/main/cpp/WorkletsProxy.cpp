@@ -612,7 +612,8 @@ jsi::Value dispatchRuntime(const EnginePtr& engine, RuntimeContext& context, con
     const uint32_t runtimeId =
         engine->createWorkerRuntime(context, runtimeName, argAt(runtime, args, count, 1),
                                    boolArg(args, count, 4), boolArg(args, count, 5),
-                                   boolArg(args, count, 7));
+                                   boolArg(args, count, 7),
+                                   count > 6 && args[6].isBool() ? args[6].getBool() : true);
     struct WorkerFinalizerHostObject final : jsi::HostObject {
       std::weak_ptr<WorkletsEngine> owner;
       uint32_t id;

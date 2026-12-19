@@ -223,7 +223,8 @@ class WorkletsEngine final : public CodecHost,
                                const facebook::jsi::Value& initializer,
                                bool enableEventLoop,
                                bool enableLocking,
-                               bool abortable);
+                               bool abortable,
+                               bool enableNetworking = true);
   bool abortWorkerRuntime(uint32_t runtimeId);
   void releaseWorkerRuntime(uint32_t runtimeId);
   [[nodiscard]] bool isRuntimeAlive(uint32_t runtimeId) const;
@@ -286,9 +287,11 @@ class WorkletsEngine final : public CodecHost,
   // `queueMicrotask`, `performance`, `console`, the module proxy).
   void installRuntimeGlobals(RuntimeContext& context,
                              bool isUiRuntime,
-                             bool enableEventLoop = true);
+                             bool enableEventLoop = true,
+                             bool enableNetworking = true);
   void installFrameGlobals(RuntimeContext& context);
   void installConsoleGlobals(RuntimeContext& context);
+  void installNetworkingGlobals(RuntimeContext& context);
   void installProxyObject(RuntimeContext& context);
   // Evaluates the worklet's code once per runtime and caches the function
   // (prepareJavaScript + evaluatePreparedJavaScript, never evaluateJavaScript).

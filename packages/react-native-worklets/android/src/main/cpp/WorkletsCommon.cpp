@@ -99,6 +99,17 @@ void JavaBridge::initialize(JavaVM* vm, jclass moduleClass) {
   postToMain_ = environment->GetStaticMethodID(moduleClass_, "postToMainQueue", "(J)V");
   postToJs_ = environment->GetStaticMethodID(moduleClass_, "postToJsQueue", "(J)V");
   readBundleAsset_ = environment->GetStaticMethodID(moduleClass_, "readBundleAsset", "()[B");
+  if (jclass localHttp = environment->FindClass("com/reanimatedrewrite/worklets/WorkletsHttp")) {
+    httpClass_ = static_cast<jclass>(environment->NewGlobalRef(localHttp));
+    environment->DeleteLocalRef(localHttp);
+    if (httpClass_ != nullptr) {
+      httpRequest_ = environment->GetStaticMethodID(
+          httpClass_, "httpRequest",
+          "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)[Ljava/lang/Object;");
+    }
+  } else {
+    environment->ExceptionClear();
+  }
   RW_ASSERT(postToMain_ != nullptr && postToJs_ != nullptr);
   logInfo("JavaBridge initialized");
 }
@@ -193,6 +204,92 @@ bool JavaBridge::readBundleAsset(std::vector<uint8_t>& out) {
   environment->GetByteArrayRegion(arr, 0, len, reinterpret_cast<jbyte*>(out.data()));
   environment->DeleteLocalRef(arr);
   return true;
+}
+
+JavaBridge::HttpResponse JavaBridge::httpRequest(const std::string& method,
+                                                 const std::string& url,
+                                                 const std::string& headersJson,
+                                                 const std::vector<uint8_t>& body) {
+  reanimated_core::assertNoCoreLockHeldForJsi();
+  HttpResponse resp;
+  if (vm_ == nullptr || httpClass_ == nullptr || httpRequest_ == nullptr) {
+    resp.error = "WorkletsHttp is not initialized";
+    return resp;
+  }
+  JNIEnv* environment = env();
+  if (environment == nullptr) {
+    resp.error = "JNIEnv unavailable";
+    return resp;
+  }
+  jstring jMethod = environment->NewStringUTF(method.c_str());
+  jstring jUrl = environment->NewStringUTF(url.c_str());
+  jstring jHeaders = environment->NewStringUTF(headersJson.c_str());
+  jbyteArray jBody = nullptr;
+  if (!body.empty()) {
+    jBody = environment->NewByteArray(static_cast<jsize>(body.size()));
+    if (jBody != nullptr) {
+      environment->SetByteArrayRegion(jBody, 0, static_cast<jsize>(body.size()),
+                                      reinterpret_cast<const jbyte*>(body.data()));
+    }
+  }
+  auto resultArr = static_cast<jobjectArray>(environment->CallStaticObjectMethod(
+      httpClass_, httpRequest_, jMethod, jUrl, jHeaders, jBody));
+  environment->DeleteLocalRef(jMethod);
+  environment->DeleteLocalRef(jUrl);
+  environment->DeleteLocalRef(jHeaders);
+  if (jBody != nullptr) {
+    environment->DeleteLocalRef(jBody);
+  }
+  if (environment->ExceptionCheck() == JNI_TRUE) {
+    environment->ExceptionDescribe();
+    environment->ExceptionClear();
+    resp.error = "WorkletsHttp threw an exception";
+    return resp;
+  }
+  if (resultArr == nullptr || environment->GetArrayLength(resultArr) < 6) {
+    if (resultArr != nullptr) {
+      environment->DeleteLocalRef(resultArr);
+    }
+    resp.error = "WorkletsHttp returned invalid result";
+    return resp;
+  }
+  auto readStr = [&](jsize idx) -> std::string {
+    auto s = static_cast<jstring>(environment->GetObjectArrayElement(resultArr, idx));
+    if (s == nullptr) {
+      return std::string();
+    }
+    const char* chars = environment->GetStringUTFChars(s, nullptr);
+    std::string out = chars != nullptr ? std::string(chars) : std::string();
+    if (chars != nullptr) {
+      environment->ReleaseStringUTFChars(s, chars);
+    }
+    environment->DeleteLocalRef(s);
+    return out;
+  };
+  jobject statusObj = environment->GetObjectArrayElement(resultArr, 0);
+  if (statusObj != nullptr) {
+    jclass intCls = environment->FindClass("java/lang/Integer");
+    jmethodID intVal = environment->GetMethodID(intCls, "intValue", "()I");
+    resp.status = static_cast<int32_t>(environment->CallIntMethod(statusObj, intVal));
+    environment->DeleteLocalRef(intCls);
+    environment->DeleteLocalRef(statusObj);
+  }
+  resp.statusText = readStr(1);
+  resp.headersJson = readStr(2);
+  auto bytesObj = static_cast<jbyteArray>(environment->GetObjectArrayElement(resultArr, 3));
+  if (bytesObj != nullptr) {
+    const jsize n = environment->GetArrayLength(bytesObj);
+    if (n > 0) {
+      resp.body.resize(static_cast<size_t>(n));
+      environment->GetByteArrayRegion(bytesObj, 0, n,
+                                      reinterpret_cast<jbyte*>(resp.body.data()));
+    }
+    environment->DeleteLocalRef(bytesObj);
+  }
+  resp.finalUrl = readStr(4);
+  resp.error = readStr(5);
+  environment->DeleteLocalRef(resultArr);
+  return resp;
 }
 
 std::string currentThreadName() {

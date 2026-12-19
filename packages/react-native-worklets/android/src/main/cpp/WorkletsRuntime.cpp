@@ -369,10 +369,12 @@ SyncOutcome UiRuntimeHost::runSync(SyncBody body) {
 WorkerRuntimeHost::WorkerRuntimeHost(uint32_t runtimeId,
                                      std::string name,
                                      bool enableEventLoop,
-                                     bool abortable)
+                                     bool abortable,
+                                     bool enableNetworking)
     : runtimeId_(runtimeId),
       name_(std::move(name)),
       enableEventLoop_(enableEventLoop),
+      enableNetworking_(enableNetworking),
       abortable_(abortable) {
   RW_ASSERT(runtimeId_ >= kFirstWorkerRuntimeId);
   context_.runtimeId = runtimeId_;
