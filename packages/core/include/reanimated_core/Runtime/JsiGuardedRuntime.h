@@ -48,20 +48,32 @@ class OwnershipRegistry {
     return machine_.addRuntime();
   }
 
-  // Stable slot for the calling thread; kNone when the bounded table is exhausted.
+  // Stable slot for the calling thread; recycled automatically on thread exit.
   uint32_t threadSlot() {
-    // Cached per thread: registration is a one-time table insert.
-    static thread_local uint32_t cached = sm::OwnershipMachine::kNone;
-    if (cached != sm::OwnershipMachine::kNone) {
-      return cached;
+    struct ThreadSlotGuard {
+      uint32_t slot{sm::OwnershipMachine::kNone};
+      ~ThreadSlotGuard() {
+        if (slot != sm::OwnershipMachine::kNone) {
+          OwnershipRegistry::shared().releaseThread(slot);
+        }
+      }
+    };
+    static thread_local ThreadSlotGuard guard;
+    if (guard.slot != sm::OwnershipMachine::kNone) {
+      return guard.slot;
     }
     std::lock_guard<std::mutex> lock(mu_);
     nextToken_ += 1;
     const uint32_t slot = machine_.registerThread(nextToken_);
     if (slot != sm::OwnershipMachine::kNone) {
-      cached = slot;
+      guard.slot = slot;
     }
     return slot;
+  }
+
+  void releaseThread(uint32_t slot) {
+    std::lock_guard<std::mutex> lock(mu_);
+    machine_.unregisterThread(slot);
   }
 
   // TLA+ Acquire + WakeWaiter as one blocking operation.

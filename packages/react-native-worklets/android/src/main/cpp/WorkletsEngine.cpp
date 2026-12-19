@@ -2,6 +2,7 @@
 
 #include <dlfcn.h>
 #include <algorithm>
+#include <cstring>
 #include <unordered_set>
 #include <utility>
 
@@ -182,7 +183,9 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::lookupSerializable(uint32_t 
 
 // --- global installation ----------------------------------------------------
 
-void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context, bool isUiRuntime) {
+void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context,
+                                           bool isUiRuntime,
+                                           bool enableEventLoop) {
   jsi::Runtime& runtime = *context.runtime;
   jsi::Object global = runtime.global();
   // The three globals the JS layer reads before it does anything else.
@@ -195,7 +198,21 @@ void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context, bool isUiRun
   // Some bundles reference `global`; Hermes only provides `globalThis`.
   global.setProperty(runtime, "global", jsi::Value(runtime, global));
   installConsoleGlobals(context);
-  installFrameGlobals(context);
+  // `performance.now()` is always available even when `enableEventLoop` is false.
+  {
+    jsi::Object performance(runtime);
+    performance.setProperty(
+        runtime, "now",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "now"), 0,
+            [](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
+              return jsi::Value(android::nowMs());
+            }));
+    global.setProperty(runtime, "performance", std::move(performance));
+  }
+  if (enableEventLoop) {
+    installFrameGlobals(context);
+  }
   {
     std::lock_guard<std::mutex> guard(unpackersMu_);
     if (!unpackerSources_.empty()) {
@@ -338,6 +355,99 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
             }
             return jsi::Value::undefined();
           }));
+
+  // Bounded timers (setTimeout / clearTimeout / setInterval / clearInterval / clearImmediate)
+  // so Worklet Runtimes satisfy the full run-loop API.
+  auto nextTimerId = std::make_shared<std::atomic<uint32_t>>(1);
+  auto timerMu = std::make_shared<std::mutex>();
+  auto activeTimers = std::make_shared<std::unordered_set<uint32_t>>();
+
+  const auto installTimer = [&runtime, &global, weak, runtimeId, nextTimerId, timerMu,
+                             activeTimers](const char* name, bool repeating) {
+    global.setProperty(
+        runtime, name,
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, name), 2,
+            [weak, runtimeId, nextTimerId, timerMu, activeTimers, repeating](
+                jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+              const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+              if (engine == nullptr || count < 1 || !args[0].isObject() ||
+                  !args[0].getObject(rt).isFunction(rt)) {
+                return jsi::Value(0);
+              }
+              auto callback =
+                  std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+              const double rawDelay = (count >= 2 && args[1].isNumber()) ? args[1].getNumber() : 0.0;
+              const uint32_t delayMs =
+                  rawDelay > 0.0 ? static_cast<uint32_t>(std::min(rawDelay, 60000.0)) : 0u;
+              const uint32_t handle = nextTimerId->fetch_add(1, std::memory_order_acq_rel);
+              {
+                std::lock_guard<std::mutex> guard(*timerMu);
+                activeTimers->insert(handle);
+              }
+              std::thread([weak, runtimeId, callback, delayMs, handle, timerMu, activeTimers,
+                           repeating]() {
+                do {
+                  if (delayMs > 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+                  }
+                  const std::shared_ptr<WorkletsEngine> eng = weak.lock();
+                  if (eng == nullptr || !eng->isRuntimeAlive(runtimeId)) {
+                    std::lock_guard<std::mutex> guard(*timerMu);
+                    activeTimers->erase(handle);
+                    return;
+                  }
+                  {
+                    std::lock_guard<std::mutex> guard(*timerMu);
+                    if (activeTimers->count(handle) == 0) {
+                      return;
+                    }
+                    if (!repeating) {
+                      activeTimers->erase(handle);
+                    }
+                  }
+                  const bool posted = eng->postToRuntime(
+                      runtimeId,
+                      [callback, handle, timerMu, activeTimers, repeating](jsi::Runtime& target) {
+                        if (repeating) {
+                          std::lock_guard<std::mutex> guard(*timerMu);
+                          if (activeTimers->count(handle) == 0) {
+                            return;
+                          }
+                        }
+                        (void)callback->call(target);
+                      });
+                  if (!posted) {
+                    std::lock_guard<std::mutex> guard(*timerMu);
+                    activeTimers->erase(handle);
+                    return;
+                  }
+                } while (repeating);
+              }).detach();
+              return jsi::Value(static_cast<double>(handle));
+            }));
+  };
+  installTimer("setTimeout", false);
+  installTimer("setInterval", true);
+
+  const auto installClearTimer = [&runtime, &global, timerMu, activeTimers](const char* name) {
+    global.setProperty(
+        runtime, name,
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, name), 1,
+            [timerMu, activeTimers](jsi::Runtime&, const jsi::Value&, const jsi::Value* args,
+                                    size_t count) {
+              if (count >= 1 && args[0].isNumber()) {
+                const uint32_t handle = static_cast<uint32_t>(args[0].getNumber());
+                std::lock_guard<std::mutex> guard(*timerMu);
+                activeTimers->erase(handle);
+              }
+              return jsi::Value::undefined();
+            }));
+  };
+  installClearTimer("clearTimeout");
+  installClearTimer("clearInterval");
+  installClearTimer("clearImmediate");
 }
 
 void WorkletsEngine::installProxyObject(RuntimeContext& context) {
@@ -594,6 +704,66 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintOpaque(RuntimeContext& c
   return payload;
 }
 
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintHostObject(
+    RuntimeContext& context, std::shared_ptr<jsi::HostObject> hostObject) {
+  (void)context;
+  if (hostObject == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::HostObject);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setHostObject(std::move(hostObject));
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintHostFunction(
+    RuntimeContext& context, jsi::HostFunctionType hostFunction, std::string name) {
+  (void)context;
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::HostFunction);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setHostFunction(std::move(hostFunction), std::move(name));
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintArrayBufferView(
+    RuntimeContext& context,
+    std::string typeName,
+    std::vector<uint8_t> bufferBytes,
+    size_t byteOffset,
+    size_t length) {
+  (void)context;
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::ArrayBufferView);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setArrayBufferView(std::move(typeName), std::move(bufferBytes), byteOffset, length);
+  return payload;
+}
+
+bool WorkletsEngine::scheduleOnRNDirect(RuntimeContext& caller,
+                                        const jsi::Value& callee,
+                                        const jsi::Value* args,
+                                        size_t count) {
+  jsi::Runtime& runtime = *caller.runtime;
+  if (!callee.isObject()) {
+    return false;
+  }
+  const jsi::Object obj = callee.getObject(runtime);
+  const jsi::Value idVal = obj.getProperty(runtime, "__remoteFunctionId");
+  const jsi::Value rtVal = obj.getProperty(runtime, "__remoteRuntimeId");
+  if (!idVal.isNumber() || !rtVal.isNumber()) {
+    return false;
+  }
+  const uint32_t remoteId = static_cast<uint32_t>(idVal.getNumber());
+  const uint32_t ownerRuntimeId = static_cast<uint32_t>(rtVal.getNumber());
+  dispatchRemoteCall(ownerRuntimeId, remoteId, encodeArgs(caller, args, count));
+  return true;
+}
+
 std::shared_ptr<NativeSerializable> WorkletsEngine::mintCustom(RuntimeContext& context,
                                                              const jsi::Value& data,
                                                              uint32_t typeId) {
@@ -648,6 +818,12 @@ jsi::Value WorkletsEngine::materializeSerializable(
       return materializeBigInt(context, serializable);
     case SerializableKind::OpaqueObject:
       return materializeOpaque(context, serializable);
+    case SerializableKind::HostObject:
+      return materializeHostObject(context, serializable);
+    case SerializableKind::HostFunction:
+      return materializeHostFunction(context, serializable);
+    case SerializableKind::ArrayBufferView:
+      return materializeArrayBufferView(context, serializable);
   }
   RW_UNREACHABLE();
 }
@@ -791,8 +967,8 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
   }
   jsi::Function function = jsi::Function::createFromHostFunction(
       runtime, jsi::PropNameID::forUtf8(runtime, name.empty() ? std::string("remoteFunction") : name), 0,
-      [weak, remoteId, ownerRuntimeId, callerRuntimeId](jsi::Runtime& rt, const jsi::Value&,
-                                                       const jsi::Value* args, size_t count) {
+      [weak, remoteId, ownerRuntimeId, callerRuntimeId, name](
+          jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
         const std::shared_ptr<WorkletsEngine> engine = weak.lock();
         if (engine == nullptr) {
           throw jsi::JSError(rt, "the Worklets engine is gone");
@@ -801,8 +977,30 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
         if (context == nullptr || context->runtime != &rt) {
           throw jsi::JSError(rt, "the calling Worklet Runtime is gone");
         }
-        engine->dispatchRemoteCall(ownerRuntimeId, remoteId, engine->encodeArgs(*context, args, count));
-        return jsi::Value::undefined();
+        if (callerRuntimeId != ownerRuntimeId) {
+          std::string rtLabel = "UI";
+          if (callerRuntimeId != kUiRuntimeId) {
+            std::lock_guard<std::mutex> guard(engine->workersMu_);
+            for (const std::shared_ptr<WorkerEntry>& entry : engine->workers_) {
+              if (entry->runtimeId == callerRuntimeId) {
+                rtLabel = entry->name;
+                break;
+              }
+            }
+          }
+          const std::string label = name.empty() ? std::string("anonymous") : name;
+          throw jsi::JSError(
+              rt,
+              "Tried to synchronously call a Remote Function. (`" + label +
+                  "`, anonymous) on the " + rtLabel + " Runtime.");
+        }
+        const std::shared_ptr<jsi::Object> fnObj = engine->remoteFunctions_.object(remoteId);
+        if (fnObj == nullptr || !fnObj->isFunction(rt)) {
+          throw jsi::JSError(rt, "the remote function is no longer callable");
+        }
+        return count == 0
+                   ? fnObj->getFunction(rt).call(rt)
+                   : fnObj->getFunction(rt).call(rt, args, count);
       });
   // Tag the callable so a second hop (scheduleOnRN of a materialized remote) and a
   // re-serialization can recognize it without another registry lookup.
@@ -833,6 +1031,59 @@ jsi::Value WorkletsEngine::materializeOpaque(
   } catch (const jsi::JSError&) {
     return jsi::Value::undefined();
   }
+}
+
+jsi::Value WorkletsEngine::materializeHostObject(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  if (serializable->hostObject() == nullptr) {
+    return jsi::Value::undefined();
+  }
+  return jsi::Value(jsi::Object::createFromHostObject(runtime, serializable->hostObject()));
+}
+
+jsi::Value WorkletsEngine::materializeHostFunction(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  if (!serializable->hostFunction()) {
+    return jsi::Value::undefined();
+  }
+  const std::string fnName = serializable->hostFunctionName().empty()
+                                 ? std::string("hostFunction")
+                                 : serializable->hostFunctionName();
+  return jsi::Value(jsi::Function::createFromHostFunction(
+      runtime, jsi::PropNameID::forUtf8(runtime, fnName), 0, serializable->hostFunction()));
+}
+
+jsi::Value WorkletsEngine::materializeArrayBufferView(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  const std::vector<uint8_t>& bytes = serializable->abvBytes();
+  const jsi::Value abCtor = runtime.global().getProperty(runtime, "ArrayBuffer");
+  if (!abCtor.isObject() || !abCtor.getObject(runtime).isFunction(runtime)) {
+    return jsi::Value::undefined();
+  }
+  jsi::Value bufVal = abCtor.getObject(runtime).getFunction(runtime).callAsConstructor(
+      runtime, jsi::Value(static_cast<double>(bytes.size())));
+  if (!bufVal.isObject()) {
+    return jsi::Value::undefined();
+  }
+  jsi::ArrayBuffer buffer = bufVal.getObject(runtime).getArrayBuffer(runtime);
+  if (!bytes.empty()) {
+    std::memcpy(buffer.data(runtime), bytes.data(), bytes.size());
+  }
+  const jsi::Value viewCtor =
+      runtime.global().getProperty(runtime, serializable->abvTypeName().c_str());
+  if (!viewCtor.isObject() || !viewCtor.getObject(runtime).isFunction(runtime)) {
+    return jsi::Value::undefined();
+  }
+  const jsi::Value ctorArgs[3] = {
+      jsi::Value(runtime, buffer),
+      jsi::Value(static_cast<double>(serializable->abvByteOffset())),
+      jsi::Value(static_cast<double>(serializable->abvLength())),
+  };
+  return viewCtor.getObject(runtime).getFunction(runtime).callAsConstructor(
+      runtime, static_cast<const jsi::Value*>(ctorArgs), static_cast<size_t>(3));
 }
 
 jsi::Value WorkletsEngine::materializeBigInt(
@@ -897,21 +1148,6 @@ jsi::Value WorkletsEngine::materializeCustom(
 
 namespace {
 
-// `Object.defineProperty(object, name, { get })`: the portable way to give a
-// materialized object a live getter (the host side of a Shareable needs one).
-void defineGetter(jsi::Runtime& runtime, jsi::Object& object, const char* name,
-                  jsi::Function getter) {
-  const jsi::Function objectConstructor = runtime.global().getPropertyAsFunction(runtime, "Object");
-  const jsi::Function defineProperty =
-      objectConstructor.getPropertyAsFunction(runtime, "defineProperty");
-  jsi::Object descriptor(runtime);
-  descriptor.setProperty(runtime, "get", std::move(getter));
-  descriptor.setProperty(runtime, "enumerable", jsi::Value(true));
-  descriptor.setProperty(runtime, "configurable", jsi::Value(true));
-  (void)defineProperty.call(runtime, object, jsi::String::createFromAscii(runtime, name),
-                            std::move(descriptor));
-}
-
 jsi::Value resolvedPromise(jsi::Runtime& runtime, jsi::Value value) {
   const jsi::Function promise = runtime.global().getPropertyAsFunction(runtime, "Promise");
   const jsi::Function resolve = promise.getPropertyAsFunction(runtime, "resolve");
@@ -969,7 +1205,11 @@ jsi::Value WorkletsEngine::materializeShareable(
       runtime, "getAsync",
       jsi::Function::createFromHostFunction(
           runtime, jsi::PropNameID::forAscii(runtime, "getAsync"), 0,
-          [readValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+          [readValue, isHost, callerKind = context.kind](
+              jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+            if (!isHost && callerKind != reanimated_core::sm::RuntimeKind::RN) {
+              throw jsi::JSError(rt, "`Shareable.getAsync` can only be called on the RN Runtime");
+            }
             return resolvedPromise(rt, readValue(rt));
           }));
   const auto writeValue = [weak, cell, runtimeId](jsi::Runtime& rt, const jsi::Value& value) {
@@ -1021,14 +1261,33 @@ jsi::Value WorkletsEngine::materializeShareable(
           }));
 
   if (isHost) {
-    // The host side exposes the value itself through a live getter, so a read
-    // after a write never returns a stale copy.
-    defineGetter(runtime, object, "value",
-                 jsi::Function::createFromHostFunction(
-                     runtime, jsi::PropNameID::forAscii(runtime, "value"), 0,
-                     [readValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
-                       return readValue(rt);
-                     }));
+    // The host side exposes the value itself through a live getter + setter, so
+    // reads and writes on the host runtime stay synchronized with the cell.
+    jsi::Object descriptor(runtime);
+    descriptor.setProperty(
+        runtime, "get",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "get"), 0,
+            [readValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+              return readValue(rt);
+            }));
+    descriptor.setProperty(
+        runtime, "set",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "set"), 1,
+            [writeValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+              if (count >= 1) {
+                writeValue(rt, args[0]);
+              }
+              return jsi::Value::undefined();
+            }));
+    descriptor.setProperty(runtime, "enumerable", jsi::Value(true));
+    descriptor.setProperty(runtime, "configurable", jsi::Value(true));
+    const jsi::Function defineProperty = runtime.global()
+                                             .getPropertyAsObject(runtime, "Object")
+                                             .getPropertyAsFunction(runtime, "defineProperty");
+    (void)defineProperty.call(runtime, object, jsi::String::createFromAscii(runtime, "value"),
+                              std::move(descriptor));
   } else {
     (void)cell->createGuest();
   }
@@ -1104,6 +1363,12 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
     }
     jsi::Value next(rt, value);
     if (next.isObject() && next.getObject(rt).isFunction(rt)) {
+      struct SlotUnlockGuard {
+        const std::shared_ptr<SynchronizableSlot>& target;
+        ~SlotUnlockGuard() { target->unlock(); }
+      };
+      (void)slot->lock();
+      SlotUnlockGuard unlockGuard{slot};
       jsi::Value current;
       if (const std::shared_ptr<const reanimated_core::Frame> frame = slot->read()) {
         bool decoded = false;
@@ -1113,6 +1378,11 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
         }
       }
       next = next.getObject(rt).getFunction(rt).call(rt, current);
+      std::shared_ptr<const reanimated_core::Frame> frame = engine->codec_.encode(*context, next);
+      if (frame != nullptr) {
+        slot->write(std::move(frame));
+      }
+      return;
     }
     std::shared_ptr<const reanimated_core::Frame> frame = engine->codec_.encode(*context, next);
     if (frame != nullptr) {
@@ -1129,16 +1399,18 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
             }
             return jsi::Value::undefined();
           }));
-  object.setProperty(
-      runtime, "setDirty",
-      jsi::Function::createFromHostFunction(
-          runtime, jsi::PropNameID::forAscii(runtime, "setDirty"), 1,
-          [writeValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
-            if (count >= 1) {
-              writeValue(rt, args[0]);
-            }
-            return jsi::Value::undefined();
-          }));
+  if (slot->isFixed()) {
+    object.setProperty(
+        runtime, "setDirty",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "setDirty"), 1,
+            [writeValue](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+              if (count >= 1) {
+                writeValue(rt, args[0]);
+              }
+              return jsi::Value::undefined();
+            }));
+  }
   object.setProperty(
       runtime, "lock",
       jsi::Function::createFromHostFunction(
@@ -1271,6 +1543,9 @@ jsi::Value WorkletsEngine::callSerializable(
     case SerializableKind::Custom:
     case SerializableKind::BigInt:
     case SerializableKind::OpaqueObject:
+    case SerializableKind::HostObject:
+    case SerializableKind::HostFunction:
+    case SerializableKind::ArrayBufferView:
       break;
   }
   // A non-callable payload is a caller bug: report it instead of silently doing
@@ -1814,6 +2089,13 @@ uint32_t WorkletsEngine::createWorkerRuntime(RuntimeContext& caller,
   entry->initializer = resolveReference(caller, initializer);
   {
     std::lock_guard<std::mutex> guard(workersMu_);
+    workers_.erase(
+        std::remove_if(workers_.begin(), workers_.end(),
+                       [](const std::shared_ptr<WorkerEntry>& existing) {
+                         return existing == nullptr || existing->host == nullptr ||
+                                !existing->host->alive();
+                       }),
+        workers_.end());
     if (workers_.size() >= kMaxWorkerRuntimes) {
       refusals_.fetch_add(1, std::memory_order_acq_rel);
       throw jsi::JSError(runtime, "Cannot create more than " +
@@ -1831,18 +2113,23 @@ uint32_t WorkletsEngine::createWorkerRuntime(RuntimeContext& caller,
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
   const std::shared_ptr<NativeSerializable> initPayload = entry->initializer;
   std::weak_ptr<WorkletsEngine> weak = weak_from_this();
-  const bool started = entry->host->start([weak, initPayload](jsi::Runtime& workerRuntime) {
-    const std::shared_ptr<WorkletsEngine> engine = weak.lock();
-    if (engine == nullptr) {
-      return;
-    }
-    engine->prepareWorkerRuntimeFromRuntime(workerRuntime, initPayload);
-  });
+  std::string startError;
+  const bool started = entry->host->start(
+      [weak, initPayload](jsi::Runtime& workerRuntime) {
+        const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+        if (engine == nullptr) {
+          return;
+        }
+        engine->prepareWorkerRuntimeFromRuntime(workerRuntime, initPayload);
+      },
+      &startError);
   if (!started) {
     std::lock_guard<std::mutex> guard(workersMu_);
     workers_.erase(std::remove(workers_.begin(), workers_.end(), entry), workers_.end());
     refusals_.fetch_add(1, std::memory_order_acq_rel);
-    throw jsi::JSError(runtime, "the Worklet Runtime could not be started");
+    throw jsi::JSError(runtime,
+                       startError.empty() ? std::string("the Worklet Runtime could not be started")
+                                          : startError);
   }
   (void)self;
   return entry->runtimeId;
@@ -1876,7 +2163,17 @@ void WorkletsEngine::prepareWorkerRuntimeFromRuntime(
   if (context == nullptr) {
     return;
   }
-  installRuntimeGlobals(*context, false);
+  bool enableEventLoop = true;
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    for (const std::shared_ptr<WorkerEntry>& entry : workers_) {
+      if (entry->runtimeId == runtimeId && entry->host != nullptr) {
+        enableEventLoop = entry->host->enableEventLoop();
+        break;
+      }
+    }
+  }
+  installRuntimeGlobals(*context, false, enableEventLoop);
   if (initializer != nullptr) {
     (void)callSerializable(*context, initializer, nullptr);
   }
@@ -1898,6 +2195,22 @@ RuntimeContext* WorkletsEngine::contextOfRuntime(facebook::jsi::Runtime& runtime
   return nullptr;
 }
 
+void WorkletsEngine::releaseWorkerRuntime(uint32_t runtimeId) {
+  std::shared_ptr<WorkerEntry> target;
+  {
+    std::lock_guard<std::mutex> guard(workersMu_);
+    for (auto it = workers_.begin(); it != workers_.end(); ++it) {
+      if ((*it)->runtimeId == runtimeId) {
+        target = std::move(*it);
+        workers_.erase(it);
+        break;
+      }
+    }
+  }
+  // `target` drops outside `workersMu_`, invoking `~WorkerRuntimeHost()` which
+  // cleanly stops and joins the worker thread regardless of `abortable_`.
+}
+
 bool WorkletsEngine::abortWorkerRuntime(uint32_t runtimeId) {
   std::shared_ptr<WorkerEntry> target;
   {
@@ -1912,12 +2225,9 @@ bool WorkletsEngine::abortWorkerRuntime(uint32_t runtimeId) {
   if (target == nullptr || target->host == nullptr) {
     return false;
   }
-  // The runtime is removed from the table first, so no new job can be posted while
-  // the thread is being joined.
-  {
-    std::lock_guard<std::mutex> guard(workersMu_);
-    workers_.erase(std::remove(workers_.begin(), workers_.end(), target), workers_.end());
-  }
+  // Do not erase `target` synchronously here: `target->host->abort()` signals
+  // the worker to stop after its current job without blocking on `join()`, and
+  // `createWorkerRuntime` / `releaseWorkerRuntime` reaps it once finished.
   return target->host->abort();
 }
 

@@ -191,6 +191,114 @@ public final class ReanimatedUiOperations {
     }
   }
 
+  /** Reads a live view property on the UI thread (for `getViewProp` and ReJest). */
+  @Nullable
+  public static String getViewProp(int viewTag, String propName) {
+    final UIManager uiManager = uiManager();
+    final ReactApplicationContext context = sContext;
+    if (uiManager == null || context == null || propName == null) {
+      return null;
+    }
+    try {
+      final String[] result = new String[] {null};
+      final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+      Runnable readTask =
+          () -> {
+            try {
+              android.view.View view = uiManager.resolveView(viewTag);
+              if (view != null) {
+                switch (propName) {
+                  case "width":
+                    result[0] = String.valueOf(
+                        com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getWidth()));
+                    break;
+                  case "height":
+                    result[0] = String.valueOf(
+                        com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getHeight()));
+                    break;
+                  case "top":
+                    result[0] = String.valueOf(
+                        com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getTop()));
+                    break;
+                  case "left":
+                    result[0] = String.valueOf(
+                        com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getLeft()));
+                    break;
+                  case "opacity":
+                    result[0] = String.valueOf(view.getAlpha());
+                    break;
+                  case "zIndex":
+                    result[0] = String.valueOf(view.getZ());
+                    break;
+                  case "elevation":
+                    result[0] = String.valueOf(view.getElevation());
+                    break;
+                  case "translateX":
+                    result[0] = String.valueOf(
+                        com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(
+                            view.getTranslationX()));
+                    break;
+                  case "translateY":
+                    result[0] = String.valueOf(
+                        com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(
+                            view.getTranslationY()));
+                    break;
+                  case "scaleX":
+                    result[0] = String.valueOf(view.getScaleX());
+                    break;
+                  case "scaleY":
+                    result[0] = String.valueOf(view.getScaleY());
+                    break;
+                  case "rotation":
+                    result[0] = String.valueOf(view.getRotation());
+                    break;
+                  case "backgroundColor": {
+                    Integer bgColor =
+                        com.facebook.react.uimanager.BackgroundStyleApplicator.getBackgroundColor(
+                            view);
+                    if (bgColor == null) {
+                      android.graphics.drawable.Drawable bg = view.getBackground();
+                      if (bg instanceof android.graphics.drawable.ColorDrawable) {
+                        bgColor = ((android.graphics.drawable.ColorDrawable) bg).getColor();
+                      }
+                    }
+                    if (bgColor != null) {
+                      int c = bgColor;
+                      int a = (c >>> 24) & 0xFF;
+                      int r = (c >>> 16) & 0xFF;
+                      int g = (c >>> 8) & 0xFF;
+                      int b = c & 0xFF;
+                      result[0] = String.format("#%02x%02x%02x%02x", r, g, b, a);
+                    }
+                    break;
+                  }
+                  default:
+                    break;
+                }
+              }
+            } catch (RuntimeException ignored) {
+              // View not found or detached.
+            } finally {
+              latch.countDown();
+            }
+          };
+      if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        readTask.run();
+      } else {
+        context.runOnUiQueueThread(readTask);
+        if (!latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+          return null;
+        }
+      }
+      return result[0];
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return null;
+    } catch (RuntimeException error) {
+      return null;
+    }
+  }
+
   /** Removes a detached view (an exiting layout animation's last step). */
   public static boolean removeView(int viewTag) {
     final UIManager uiManager = uiManager();

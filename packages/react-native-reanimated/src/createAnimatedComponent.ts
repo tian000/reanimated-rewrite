@@ -15,6 +15,7 @@ import {
   maybeBuild,
 } from './layoutAnimations';
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
+import { findNodeHandle } from './platformFunctions';
 import { logger } from './logger';
 
 /** Upper bound on the animated styles a single view may carry. */
@@ -682,8 +683,15 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
           setVersion((version: number) => version + 1);
         }
       };
+      const rawTag = viewTagOf(hostRef.current) ?? findNodeHandle(hostRef.current as never);
+      const mountedTag = typeof rawTag === 'number' && Number.isFinite(rawTag) ? rawTag : null;
       const unsubscribes: (() => void)[] = [];
       for (const value of collectAnimatedValues(props)) {
+        if (mountedTag !== null && isAnimatedStyleHandle(value)) {
+          const descriptor = { tag: mountedTag, shadowNodeWrapper: { tag: mountedTag } as never };
+          value.viewDescriptors.add(descriptor);
+          unsubscribes.push(() => value.viewDescriptors.remove(descriptor));
+        }
         const unsubscribe = subscribeToAnimatedValue(value, resubscribe);
         if (unsubscribe !== null) {
           unsubscribes.push(unsubscribe);

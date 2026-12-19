@@ -41,8 +41,8 @@ inline constexpr size_t kMaxBundleBytes = 16u * 1024u * 1024u; // 16 MiB
 inline constexpr uint32_t kMaxBundleJobDrainSteps = 1024;
 
 // Runtime ownership wait-for graph (P3): bounded runtimes, threads, reentry depth, wait rounds.
-inline constexpr uint32_t kMaxOwnershipRuntimes = 32;
-inline constexpr uint32_t kMaxOwnershipThreads = 32;
+inline constexpr uint32_t kMaxOwnershipRuntimes = 256;
+inline constexpr uint32_t kMaxOwnershipThreads = 256;
 inline constexpr uint32_t kMaxOwnershipDepth = 8;
 inline constexpr uint32_t kMaxOwnershipAcquires = 1u << 24;
 

@@ -210,7 +210,8 @@ class WorkerRuntimeHost final {
   // Starts the thread and waits (bounded) until its runtime is ready. `onReady`
   // runs on the worker thread with the runtime owned (globals, proxy,
   // initializer) before any queued job is executed.
-  bool start(std::function<void(facebook::jsi::Runtime&)> onReady);
+  bool start(std::function<void(facebook::jsi::Runtime&)> onReady,
+             std::string* errorOut = nullptr);
   // Aborts the runtime. Only an `abortable` runtime may be aborted.
   bool abort();
 

@@ -22,6 +22,12 @@ const char* serializableKindName(SerializableKind kind) noexcept {
       return "BigInt";
     case SerializableKind::OpaqueObject:
       return "OpaqueObject";
+    case SerializableKind::HostObject:
+      return "HostObject";
+    case SerializableKind::HostFunction:
+      return "HostFunction";
+    case SerializableKind::ArrayBufferView:
+      return "ArrayBufferView";
   }
   RW_UNREACHABLE();
 }
@@ -57,50 +63,67 @@ SynchronizableSlot::SynchronizableSlot(std::shared_ptr<const reanimated_core::Fr
                                        bool isFixed)
     : frame_(std::move(initial)), isFixed_(isFixed) {}
 
-std::shared_ptr<const reanimated_core::Frame> SynchronizableSlot::takeDirty() RW_EXCLUDES(mu_) {
-  reanimated_core::ScopedLock guard(mu_);
+void SynchronizableSlot::waitUntilUnlockedLocked(std::unique_lock<std::mutex>& lock) {
+  const std::thread::id self = std::this_thread::get_id();
+  cv_.wait(lock, [this, self]() { return lockDepth_ == 0 || lockOwner_ == self; });
+}
+
+std::shared_ptr<const reanimated_core::Frame> SynchronizableSlot::takeDirty() {
+  std::unique_lock<std::mutex> guard(mu_);
+  waitUntilUnlockedLocked(guard);
   dirty_ = false;
   reads_ += 1;
   return frame_;
 }
 
-std::shared_ptr<const reanimated_core::Frame> SynchronizableSlot::read() RW_EXCLUDES(mu_) {
-  reanimated_core::ScopedLock guard(mu_);
+std::shared_ptr<const reanimated_core::Frame> SynchronizableSlot::read() {
+  std::unique_lock<std::mutex> guard(mu_);
+  waitUntilUnlockedLocked(guard);
   reads_ += 1;
   return frame_;
 }
 
-void SynchronizableSlot::write(std::shared_ptr<const reanimated_core::Frame> next) RW_EXCLUDES(mu_) {
+void SynchronizableSlot::write(std::shared_ptr<const reanimated_core::Frame> next) {
   RW_ASSERT(next != nullptr);
-  reanimated_core::ScopedLock guard(mu_);
+  std::unique_lock<std::mutex> guard(mu_);
+  waitUntilUnlockedLocked(guard);
   frame_ = std::move(next);
   dirty_ = true;
   writes_ += 1;
 }
 
-bool SynchronizableSlot::lock() RW_EXCLUDES(mu_) {
-  reanimated_core::ScopedLock guard(mu_);
-  if (locked_) {
-    // The published API nests a lock only by mistake: refusing keeps the cell
-    // usable instead of deadlocking every other runtime.
-    return false;
-  }
-  locked_ = true;
+bool SynchronizableSlot::lock() {
+  std::unique_lock<std::mutex> guard(mu_);
+  waitUntilUnlockedLocked(guard);
+  lockOwner_ = std::this_thread::get_id();
+  lockDepth_ += 1;
   return true;
 }
 
-void SynchronizableSlot::unlock() RW_EXCLUDES(mu_) {
-  reanimated_core::ScopedLock guard(mu_);
-  locked_ = false;
+void SynchronizableSlot::unlock() {
+  bool released = false;
+  {
+    std::unique_lock<std::mutex> guard(mu_);
+    if (lockDepth_ > 0 && lockOwner_ == std::this_thread::get_id()) {
+      lockDepth_ -= 1;
+      if (lockDepth_ == 0) {
+        lockOwner_ = std::thread::id{};
+        released = true;
+      }
+    }
+  }
+  if (released) {
+    cv_.notify_all();
+  }
 }
 
-uint64_t SynchronizableSlot::writes() const RW_EXCLUDES(mu_) {
-  reanimated_core::ScopedLock guard(mu_);
+uint64_t SynchronizableSlot::writes() const {
+  std::lock_guard<std::mutex> guard(mu_);
   return writes_;
 }
 
-uint64_t SynchronizableSlot::reads() const RW_EXCLUDES(mu_) {
-  reanimated_core::ScopedLock guard(mu_);
+uint64_t SynchronizableSlot::reads() const {
+  std::lock_guard<std::mutex> guard(mu_);
   return reads_;
 }
 

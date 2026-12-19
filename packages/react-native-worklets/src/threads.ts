@@ -119,11 +119,31 @@ function uiAsyncRunner(
   settle: (id: number, ok: boolean, value: unknown) => void
 ): void {
   'worklet';
+  const proxy = (
+    globalThis as unknown as {
+      __workletsModuleProxy?: {
+        scheduleOnRNDirect?: (
+          fn: unknown,
+          a0: unknown,
+          a1: unknown,
+          a2: unknown
+        ) => void;
+      };
+    }
+  ).__workletsModuleProxy;
   try {
     const res = fn(...args);
-    settle(id, true, res);
+    if (proxy !== undefined && typeof proxy.scheduleOnRNDirect === 'function') {
+      proxy.scheduleOnRNDirect(settle, id, true, res);
+    } else {
+      settle(id, true, res);
+    }
   } catch (error) {
-    settle(id, false, error);
+    if (proxy !== undefined && typeof proxy.scheduleOnRNDirect === 'function') {
+      proxy.scheduleOnRNDirect(settle, id, false, error);
+    } else {
+      settle(id, false, error);
+    }
   }
 }
 

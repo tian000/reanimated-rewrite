@@ -454,6 +454,22 @@ interface ResolvedSpringConfig {
  * spring's tail).
  */
 export function resolveSpringConfig(config: SpringConfig): ResolvedSpringConfig {
+  const errors: string[] = [];
+  if (config.stiffness !== undefined && config.stiffness <= 0) {
+    errors.push(`stiffness must be grater than zero but got ${config.stiffness}`);
+  }
+  if (config.mass !== undefined && config.mass <= 0) {
+    errors.push(`mass must be grater than zero but got ${config.mass}`);
+  }
+  if (config.damping !== undefined && config.damping <= 0) {
+    errors.push(`damping must be grater than zero but got ${config.damping}`);
+  }
+  if (config.duration !== undefined && config.duration < 0) {
+    errors.push(`duration can't be negative, got ${config.duration}`);
+  }
+  if (errors.length > 0) {
+    throw new Error(`[Reanimated] Invalid spring config, ${errors.join(', ')}`);
+  }
   const mass = config.mass ?? DEFAULT_MASS;
   const overshootClamping = config.overshootClamping ?? false;
   const energyThreshold = config.energyThreshold ?? DEFAULT_ENERGY_THRESHOLD;
@@ -725,7 +741,7 @@ const withDelayImpl = <T extends AnimatableValue>(
       const delayed = nextAnimation as DelayAnimation;
       delayed.startTime = timestamp;
       delayed.started = false;
-      delayed.current = current as AnimatableValue;
+      delayed.current = (current !== undefined ? current : animation.toValue) as AnimatableValue;
       delayed.previousAnimation = previousAnimation as DelayAnimation;
     },
     onFrame(nextAnimation, timestamp) {
@@ -735,7 +751,12 @@ const withDelayImpl = <T extends AnimatableValue>(
           return false;
         }
         delayed.started = true;
-        animation.onStart(animation, delayed.current, timestamp, delayed.previousAnimation);
+        animation.onStart(
+          animation,
+          delayed.current,
+          delayed.startTime + delayMs,
+          delayed.previousAnimation
+        );
       }
       const finished = animation.onFrame(animation, timestamp);
       delayed.current = animation.current as never;

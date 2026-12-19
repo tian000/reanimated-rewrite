@@ -65,13 +65,31 @@ class OwnershipMachine {
 
   // --- table management (not TLA+ actions; they allocate the model's constants) ---
 
+  // Releases a thread slot when a short-lived worker thread exits.
+  void unregisterThread(uint32_t slot) noexcept {
+    if (slot < threadCount_ && threadUsed_[slot] && waitingOn_[slot] == kNone) {
+      threadUsed_[slot] = false;
+      threadTokens_[slot] = 0;
+    }
+  }
+
   // Returns a stable slot for a thread token, or kNone when the table is full.
   uint32_t registerThread(uint64_t token) noexcept {
     RW_ASSERT(token != 0);
+    uint32_t freeSlot = kNone;
     for (uint32_t i = 0; i < threadCount_; ++i) {
       if (threadUsed_[i] && threadTokens_[i] == token) {
         return i;
       }
+      if (!threadUsed_[i] && freeSlot == kNone) {
+        freeSlot = i;
+      }
+    }
+    if (freeSlot != kNone) {
+      threadTokens_[freeSlot] = token;
+      threadUsed_[freeSlot] = true;
+      waitingOn_[freeSlot] = kNone;
+      return freeSlot;
     }
     if (threadCount_ >= maxThreads_) {
       return kNone;
@@ -84,14 +102,32 @@ class OwnershipMachine {
     return slot;
   }
 
-  // Allocates a runtime slot, or kNone when the table is full.
+  // Allocates a runtime slot, recycling any Destroyed slot with no waiters.
   uint32_t addRuntime() noexcept {
-    if (runtimeCount_ >= maxRuntimes_) {
-      return kNone;
+    if (runtimeCount_ < maxRuntimes_) {
+      const uint32_t slot = runtimeCount_;
+      runtimeCount_ += 1;
+      return slot;
     }
-    const uint32_t slot = runtimeCount_;
-    runtimeCount_ += 1;
-    return slot;
+    for (uint32_t i = 0; i < runtimeCount_; ++i) {
+      if (state_[i] != OwnershipState::Destroyed) {
+        continue;
+      }
+      bool hasWaiter = false;
+      for (uint32_t t = 0; t < threadCount_; ++t) {
+        if (threadUsed_[t] && waitingOn_[t] == i) {
+          hasWaiter = true;
+          break;
+        }
+      }
+      if (!hasWaiter) {
+        state_[i] = OwnershipState::Idle;
+        owner_[i] = kNone;
+        depth_[i] = 0;
+        return i;
+      }
+    }
+    return kNone;
   }
 
   [[nodiscard]] uint32_t runtimeCount() const noexcept { return runtimeCount_; }

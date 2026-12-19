@@ -62,6 +62,7 @@ class JavaBridge {
   bool scrollView(int32_t viewTag, double x, double y, bool animated);
   bool dispatchCommand(int32_t viewTag, const std::string& commandName, const std::string& argsJson);
   bool updateViewProps(int32_t viewTag, const std::string& propsJson);
+  bool getViewProp(int32_t viewTag, const std::string& propName, std::string& outValue);
   bool removeView(int32_t viewTag);
 
   [[nodiscard]] JavaVM* vm() const noexcept { return vm_; }
@@ -79,6 +80,7 @@ class JavaBridge {
   jmethodID scrollTo_{nullptr};
   jmethodID dispatchCommand_{nullptr};
   jmethodID updateView_{nullptr};
+  jmethodID getViewProp_{nullptr};
   jmethodID removeView_{nullptr};
 };
 

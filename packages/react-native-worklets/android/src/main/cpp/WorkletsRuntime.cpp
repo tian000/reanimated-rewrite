@@ -372,7 +372,14 @@ WorkerRuntimeHost::WorkerRuntimeHost(uint32_t runtimeId,
 
 WorkerRuntimeHost::~WorkerRuntimeHost() {
   if (thread_.joinable()) {
-    (void)abort();
+    abortRequested_.store(true, std::memory_order_release);
+    queue_.halt();
+    if (std::this_thread::get_id() == thread_.get_id()) {
+      thread_.detach();
+    } else {
+      thread_.join();
+    }
+    alive_.store(false, std::memory_order_release);
   }
 }
 
@@ -390,15 +397,36 @@ void WorkerRuntimeHost::threadMain(std::shared_ptr<SyncWaiter> ready,
   }
   guarded_ = std::make_unique<reanimated_core::GuardedRuntime>(
       *runtime_, reanimated_core::sm::RuntimeKind::Worker);
+  SyncOutcome readyOutcome;
+  readyOutcome.ok = true;
   {
     reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
     jsi::Runtime& runtime = access.runtime();
     context_.runtime = &runtime;
-    onReady(runtime);
+    try {
+      onReady(runtime);
+    } catch (const jsi::JSError& err) {
+      readyOutcome.ok = false;
+      readyOutcome.error = err.getMessage();
+    } catch (const std::exception& err) {
+      readyOutcome.ok = false;
+      readyOutcome.error = err.what();
+    }
   }
-  SyncOutcome readyOutcome;
-  readyOutcome.ok = true;
-  ready->complete(std::move(readyOutcome));
+  ready->complete(readyOutcome);
+  if (!readyOutcome.ok) {
+    alive_.store(false, std::memory_order_release);
+    queue_.halt();
+    if (guarded_ != nullptr && runtime_ != nullptr) {
+      reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
+      context_.reset();
+      (void)access;
+      guarded_->markDestroyed();
+    }
+    guarded_.reset();
+    runtime_.reset();
+    return;
+  }
   alive_.store(true, std::memory_order_release);
 
   while (!abortRequested_.load(std::memory_order_acquire)) {
@@ -436,7 +464,7 @@ void WorkerRuntimeHost::threadMain(std::shared_ptr<SyncWaiter> ready,
   runtime_.reset();
 }
 
-bool WorkerRuntimeHost::start(std::function<void(jsi::Runtime&)> onReady) {
+bool WorkerRuntimeHost::start(std::function<void(jsi::Runtime&)> onReady, std::string* errorOut) {
   if (thread_.joinable()) {
     return alive_.load(std::memory_order_acquire);
   }
@@ -450,21 +478,24 @@ bool WorkerRuntimeHost::start(std::function<void(jsi::Runtime&)> onReady) {
   });
   if (!ready->wait(kUiRuntimeStartTimeoutMs)) {
     android::logError("worker runtime %u did not become ready", runtimeId_);
+    if (errorOut != nullptr) {
+      *errorOut = "the Worklet Runtime did not become ready";
+    }
     return false;
   }
-  return ready->outcome().ok;
+  const SyncOutcome outcome = ready->outcome();
+  if (!outcome.ok && errorOut != nullptr) {
+    *errorOut = outcome.error;
+  }
+  return outcome.ok;
 }
 
 bool WorkerRuntimeHost::abort() {
   if (!abortable_) {
     return false;
   }
-  if (!thread_.joinable()) {
-    return false;
-  }
   abortRequested_.store(true, std::memory_order_release);
   queue_.halt();
-  thread_.join();
   alive_.store(false, std::memory_order_release);
   return true;
 }

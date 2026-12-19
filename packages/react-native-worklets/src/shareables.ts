@@ -60,6 +60,7 @@ export function isShareable<
 >(
   value: unknown
 ): value is Shareable<TValue, THostDecorated, TGuestDecorated> {
+  'worklet';
   return (
     typeof value === 'object' &&
     value !== null &&

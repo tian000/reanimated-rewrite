@@ -30,6 +30,16 @@ export function getViewProp<T>(
   propName: string,
   component?: unknown
 ): Promise<T> {
+  const proxy = (
+    globalThis as unknown as {
+      __reanimatedModuleProxy?: {
+        getViewProp?: (tag: number, prop: string) => Promise<T>;
+      };
+    }
+  ).__reanimatedModuleProxy;
+  if (proxy !== undefined && typeof proxy.getViewProp === 'function' && viewTag >= 0) {
+    return proxy.getViewProp(viewTag, propName);
+  }
   const reactNative = tryRequire<{
     UIManager?: {
       getViewManagerConfig?: (name: string) => ViewConfigLike | null;

@@ -365,6 +365,9 @@ function clonePrimitive(value: unknown): Clone {
   if (typeof value === 'string') {
     return leaf(WorkletsModule.createSerializableString(value));
   }
+  if (typeof value === 'symbol') {
+    return leaf(WorkletsModule.createSerializableString(value.toString()));
+  }
   return cloneUnsupported(value);
 }
 

@@ -6,7 +6,44 @@
  * runtime (Jest, web, Node, and the rewrite's deterministic harness) the same
  * timeline is produced here from `requestAnimationFrame` with a timer fallback.
  */
-import { monotonicNow, scheduleFrame } from './runtime';
+import { IS_JEST, monotonicNow, scheduleFrame, tryRequire } from './runtime';
+
+interface WorkletsLoopApi {
+  WorkletsModule?: unknown;
+  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+}
+
+function uiRequestAnimationTick(deliver: (ts: number) => void): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    __nativeRequestAnimationFrame?: (cb: (ts: number) => void) => number;
+    requestAnimationFrame?: (cb: (ts: number) => void) => number;
+    _getAnimationTimestamp?: () => number;
+    __workletsModuleProxy?: {
+      scheduleOnRNDirect?: (fn: unknown, a0: unknown) => void;
+    };
+  };
+  const raf =
+    typeof g.__nativeRequestAnimationFrame === 'function'
+      ? g.__nativeRequestAnimationFrame
+      : g.requestAnimationFrame;
+  if (typeof raf === 'function') {
+    raf((ts: number) => {
+      const effectiveTs =
+        typeof g._getAnimationTimestamp === 'function' ? g._getAnimationTimestamp() : ts;
+      if (
+        g.__workletsModuleProxy !== undefined &&
+        typeof g.__workletsModuleProxy.scheduleOnRNDirect === 'function'
+      ) {
+        g.__workletsModuleProxy.scheduleOnRNDirect(deliver, effectiveTs);
+      }
+    });
+  }
+}
+
+function onNativeUiTick(ts: number): void {
+  tick(ts);
+}
 
 export type FrameTask = (timestamp: number) => boolean;
 
@@ -62,6 +99,18 @@ function ensureLoop(): void {
   }
   running = true;
   lastSetTimeout = currentSetTimeout;
+  if (!IS_JEST) {
+    const worklets = tryRequire<WorkletsLoopApi>('react-native-worklets');
+    if (worklets !== null) {
+      void worklets.WorkletsModule;
+      const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
+      if (g.__workletsModuleProxy !== undefined && typeof worklets.scheduleOnUI === 'function') {
+        worklets.scheduleOnUI(uiRequestAnimationTick, onNativeUiTick);
+        handle = { cancel: () => {} };
+        return;
+      }
+    }
+  }
   const timestamp = monotonicNow();
   handle = scheduleFrame((next) => tick(next > 0 ? next : timestamp));
 }

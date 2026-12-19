@@ -117,6 +117,56 @@ extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_u
   runtime->global().setProperty(
       *runtime, "__reanimatedModuleProxy",
       facebook::jsi::Object::createFromHostObject(*runtime, proxy));
+  // Install UI-runtime animation clock and prop-update hooks expected by
+  // Reanimated worklets and the upstream ReJest test runner.
+  runtime->global().setProperty(
+      *runtime, "_getAnimationTimestamp",
+      facebook::jsi::Function::createFromHostFunction(
+          *runtime, facebook::jsi::PropNameID::forAscii(*runtime, "_getAnimationTimestamp"), 0,
+          [](facebook::jsi::Runtime&, const facebook::jsi::Value&, const facebook::jsi::Value*,
+             size_t) { return facebook::jsi::Value(rnr::platform::nowMs()); }));
+  const facebook::jsi::Value raf = runtime->global().getProperty(*runtime, "requestAnimationFrame");
+  if (raf.isObject() && raf.getObject(*runtime).isFunction(*runtime)) {
+    runtime->global().setProperty(*runtime, "__nativeRequestAnimationFrame", raf);
+  }
+  runtime->global().setProperty(
+      *runtime, "_updateProps",
+      facebook::jsi::Function::createFromHostFunction(
+          *runtime, facebook::jsi::PropNameID::forAscii(*runtime, "_updateProps"), 1,
+          [](facebook::jsi::Runtime&, const facebook::jsi::Value&, const facebook::jsi::Value*,
+             size_t) { return facebook::jsi::Value::undefined(); }));
+  runtime->global().setProperty(
+      *runtime, "_notifyAboutProgress",
+      facebook::jsi::Function::createFromHostFunction(
+          *runtime, facebook::jsi::PropNameID::forAscii(*runtime, "_notifyAboutProgress"), 2,
+          [](facebook::jsi::Runtime&, const facebook::jsi::Value&, const facebook::jsi::Value*,
+             size_t) { return facebook::jsi::Value::undefined(); }));
+  runtime->global().setProperty(
+      *runtime, "_obtainProp",
+      facebook::jsi::Function::createFromHostFunction(
+          *runtime, facebook::jsi::PropNameID::forAscii(*runtime, "_obtainProp"), 2,
+          [](facebook::jsi::Runtime& rt, const facebook::jsi::Value&,
+             const facebook::jsi::Value* args, size_t count) {
+            int32_t tag = -1;
+            if (count >= 1) {
+              if (args[0].isNumber()) {
+                tag = static_cast<int32_t>(args[0].getNumber());
+              } else if (args[0].isObject()) {
+                const facebook::jsi::Value t = args[0].getObject(rt).getProperty(rt, "tag");
+                if (t.isNumber()) {
+                  tag = static_cast<int32_t>(t.getNumber());
+                }
+              }
+            }
+            const std::string prop =
+                (count >= 2 && args[1].isString()) ? args[1].getString(rt).utf8(rt) : std::string();
+            std::string val;
+            if (tag >= 0 && !prop.empty() &&
+                rnr::platform::JavaBridge::shared().getViewProp(tag, prop, val)) {
+              return facebook::jsi::Value(facebook::jsi::String::createFromUtf8(rt, val));
+            }
+            return facebook::jsi::Value::null();
+          }));
   rnr::platform::logInfo("installed __reanimatedModuleProxy on UI runtime");
 }
 

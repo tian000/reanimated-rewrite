@@ -20,11 +20,13 @@
 
 #include <jsi/jsi.h>
 
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -48,9 +50,12 @@ enum class SerializableKind : uint8_t {
   Custom = 5,          // a Custom Serializable: `customTypeId` + `payload`
   BigInt = 6,          // `payload` is a Frame String holding the decimal digits
   OpaqueObject = 7,    // a same-runtime object, held weakly
+  HostObject = 8,      // a cross-runtime jsi::HostObject (e.g. Nitro BoxedHybridObject)
+  HostFunction = 9,    // a cross-runtime jsi::HostFunction
+  ArrayBufferView = 10, // TypedArray subrange or DataView with full backing buffer + byteOffset + length
 };
 
-inline constexpr uint8_t kSerializableKindCount = 8;
+inline constexpr uint8_t kSerializableKindCount = 11;
 
 [[nodiscard]] const char* serializableKindName(SerializableKind kind) noexcept;
 
@@ -65,27 +70,31 @@ class SynchronizableSlot {
   SynchronizableSlot& operator=(const SynchronizableSlot&) = delete;
 
   // Reads the value and consumes the dirty flag (getDirty semantics).
-  std::shared_ptr<const reanimated_core::Frame> takeDirty() RW_EXCLUDES(mu_);
+  std::shared_ptr<const reanimated_core::Frame> takeDirty();
   // Reads the value without touching the dirty flag (getBlocking semantics).
-  std::shared_ptr<const reanimated_core::Frame> read() RW_EXCLUDES(mu_);
+  std::shared_ptr<const reanimated_core::Frame> read();
   // Publishes a new value and marks it dirty.
-  void write(std::shared_ptr<const reanimated_core::Frame> next) RW_EXCLUDES(mu_);
+  void write(std::shared_ptr<const reanimated_core::Frame> next);
 
-  // Explicit lock/unlock pair of the published API. A second lock of an already
-  // locked cell is refused (bounded), never queued.
-  bool lock() RW_EXCLUDES(mu_);
-  void unlock() RW_EXCLUDES(mu_);
+  // Explicit lock/unlock pair of the published API. Blocks foreign threads
+  // until the lock owner unlocks; recursive for the owning thread.
+  bool lock();
+  void unlock();
 
   [[nodiscard]] bool isFixed() const noexcept { return isFixed_; }
-  [[nodiscard]] uint64_t writes() const RW_EXCLUDES(mu_);
-  [[nodiscard]] uint64_t reads() const RW_EXCLUDES(mu_);
+  [[nodiscard]] uint64_t writes() const;
+  [[nodiscard]] uint64_t reads() const;
 
  private:
-  mutable reanimated_core::RankedMutex mu_{reanimated_core::LockRank::CssEngine};
+  void waitUntilUnlockedLocked(std::unique_lock<std::mutex>& lock);
+
+  mutable std::mutex mu_;
+  std::condition_variable cv_;
   std::shared_ptr<const reanimated_core::Frame> frame_;
   bool dirty_{true};
   bool isFixed_{false};
-  bool locked_{false};
+  std::thread::id lockOwner_{};
+  uint32_t lockDepth_{0};
   uint64_t writes_{0};
   uint64_t reads_{0};
 };
@@ -190,6 +199,35 @@ class NativeSerializable {
   [[nodiscard]] uint32_t handleGeneration() const noexcept { return handleGeneration_; }
   [[nodiscard]] bool hasHandle() const noexcept { return handleGeneration_ != 0; }
 
+  // Cross-runtime HostObject / HostFunction / ArrayBufferView payloads.
+  void setHostObject(std::shared_ptr<facebook::jsi::HostObject> hostObject) noexcept {
+    hostObject_ = std::move(hostObject);
+  }
+  [[nodiscard]] const std::shared_ptr<facebook::jsi::HostObject>& hostObject() const noexcept {
+    return hostObject_;
+  }
+  void setHostFunction(facebook::jsi::HostFunctionType hostFunction, std::string name) {
+    hostFunction_ = std::move(hostFunction);
+    name_ = std::move(name);
+  }
+  [[nodiscard]] const facebook::jsi::HostFunctionType& hostFunction() const noexcept {
+    return hostFunction_;
+  }
+  [[nodiscard]] const std::string& hostFunctionName() const noexcept { return name_; }
+  void setArrayBufferView(std::string typeName,
+                          std::vector<uint8_t> bufferBytes,
+                          size_t byteOffset,
+                          size_t length) {
+    abvTypeName_ = std::move(typeName);
+    abvBytes_ = std::move(bufferBytes);
+    abvByteOffset_ = byteOffset;
+    abvLength_ = length;
+  }
+  [[nodiscard]] const std::string& abvTypeName() const noexcept { return abvTypeName_; }
+  [[nodiscard]] const std::vector<uint8_t>& abvBytes() const noexcept { return abvBytes_; }
+  [[nodiscard]] size_t abvByteOffset() const noexcept { return abvByteOffset_; }
+  [[nodiscard]] size_t abvLength() const noexcept { return abvLength_; }
+
   // Native bytes this payload retains outside the JS heap, reported to Hermes
   // through setExternalMemoryPressure (P2).
   [[nodiscard]] size_t retainedBytes() const noexcept;
@@ -204,6 +242,12 @@ class NativeSerializable {
   std::shared_ptr<NativeSerializable> hostDecorator_;
   std::shared_ptr<NativeSerializable> guestDecorator_;
   std::optional<facebook::jsi::WeakObject> opaqueObject_;
+  std::shared_ptr<facebook::jsi::HostObject> hostObject_;
+  facebook::jsi::HostFunctionType hostFunction_;
+  std::string abvTypeName_;
+  std::vector<uint8_t> abvBytes_;
+  size_t abvByteOffset_{0};
+  size_t abvLength_{0};
   uint64_t workletHash_{0};
   uint32_t remoteRuntimeId_{0};
   uint32_t remoteId_{0};

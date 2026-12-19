@@ -396,11 +396,18 @@ jsi::Value ReanimatedProxy::dispatch(jsi::Runtime& runtime, const std::string& n
     return jsi::Value::undefined();
   }
   if (name == "getViewProp") {
-    // Fabric reads props through the view config; the native side answers `null`
-    // rather than inventing a value it cannot read synchronously.
+    const int32_t viewTag = static_cast<int32_t>(numberAt(0));
+    const std::string propName = stringAt(1);
+    std::string propValue;
+    const bool found =
+        viewTag >= 0 && !propName.empty() &&
+        platform::JavaBridge::shared().getViewProp(viewTag, propName, propValue);
     const jsi::Function promise = runtime.global().getPropertyAsFunction(runtime, "Promise");
     const jsi::Function resolve = promise.getPropertyAsFunction(runtime, "resolve");
-    return resolve.call(runtime, jsi::Value::null());
+    if (!found) {
+      return resolve.call(runtime, jsi::Value::null());
+    }
+    return resolve.call(runtime, jsi::String::createFromUtf8(runtime, propValue));
   }
   if (name == "isSensorAvailable") {
     return jsi::Value(false);

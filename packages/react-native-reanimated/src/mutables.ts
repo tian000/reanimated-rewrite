@@ -9,7 +9,7 @@
  */
 import type { AnimationObject, Mutable } from './commonTypes';
 import { addFrameTask } from './internal/frameLoop';
-import { monotonicNow, tryRequire } from './internal/runtime';
+import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { emitWrite, recordRead } from './internal/subscribers';
 
 interface SynchronizableLike<T = unknown> {
@@ -140,14 +140,33 @@ function listenersOf(mutable: object): Map<number, Listener<unknown>> {
   return listeners;
 }
 
-function driveAnimation<Value>(mutable: Mutable<Value>): void {
+function syncWriteToNative<Value>(mutable: Mutable<Value>): void {
+  const sync = (mutable as unknown as { __sync?: SynchronizableLike<Value> }).__sync;
+  if (sync !== undefined) {
+    sync.setBlocking(mutable._value);
+  }
+}
+
+function driveAnimation<Value>(
+  mutable: Mutable<Value>,
+  pendingStart?: {
+    animation: AnimationObject;
+    previous: AnimationObject | null;
+  }
+): void {
+  let startPending = pendingStart;
   addFrameTask((timestamp: number) => {
     const animation = mutable._animation;
     if (animation === null || animation === undefined) {
       return false;
     }
+    if (startPending !== undefined && startPending.animation === animation) {
+      animation.onStart(animation, mutable._value, timestamp, startPending.previous);
+      startPending = undefined;
+    }
     const finished = animation.onFrame(animation, timestamp);
     mutable._value = animation.current as Value;
+    syncWriteToNative(mutable);
     if (finished) {
       mutable._animation = null;
       animation.finished = true;
@@ -164,13 +183,25 @@ function startAnimation<Value>(mutable: Mutable<Value>, animation: AnimationObje
     // Reduced motion: jump straight to the target value.
     cutAnimation(mutable);
     mutable._value = (animation.toValue ?? animation.current) as Value;
+    syncWriteToNative(mutable);
     notifyListeners(mutable);
     emitWrite(mutable);
     animation.callback?.(true, mutable._value as never);
     return;
   }
-  animation.onStart(animation, mutable._value, monotonicNow(), mutable._animation ?? null);
+  const previous = (mutable._animation ?? null) as AnimationObject | null;
+  const hasNativeUi =
+    !IS_JEST &&
+    (globalThis as unknown as { __workletsModuleProxy?: unknown }).__workletsModuleProxy !==
+      undefined;
   mutable._animation = animation as AnimationObject<Value>;
+  if (hasNativeUi) {
+    // Defer `onStart` to the first UI frame tick so it captures the UI
+    // animation clock (including `mockAnimationTimer()` in ReJest).
+    driveAnimation(mutable, { animation, previous });
+    return;
+  }
+  animation.onStart(animation, mutable._value, monotonicNow(), previous);
   driveAnimation(mutable);
 }
 
@@ -217,10 +248,13 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
   };
 
   const writeCurrent = (next: Value): void => {
-    valueSetter(mutable, next);
+    // Sync the new value to native BEFORE `valueSetter` triggers `emitWrite`,
+    // so synchronous mappers reading `.value` (which calls `sync.getBlocking()`)
+    // observe the newly written value instead of the stale pre-write value.
     if (sync !== null && !isAnimationObject(next)) {
-      sync.setBlocking(mutable._value);
+      sync.setBlocking(next);
     }
+    valueSetter(mutable, next);
   };
 
   const mutable: Mutable<Value> = {

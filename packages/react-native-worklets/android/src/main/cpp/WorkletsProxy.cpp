@@ -1,5 +1,7 @@
 #include "WorkletsProxy.h"
 
+#include <algorithm>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +43,7 @@ const std::vector<const char*> kMethodNames = {
     "registerCustomSerializable",
     "createShareable",
     "scheduleOnRN",
+    "scheduleOnRNDirect",
     "runOnRNSync",
     "scheduleOnUI",
     "runOnUISync",
@@ -287,7 +290,12 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
     if (!value.isObject()) {
       return jsi::Value::undefined();
     }
-    return referenceOf(engine, context, engine->mintOpaque(context, value.getObject(runtime)));
+    const jsi::Object obj = value.getObject(runtime);
+    if (obj.isHostObject(runtime)) {
+      return referenceOf(engine, context,
+                         engine->mintHostObject(context, obj.getHostObject(runtime)));
+    }
+    return referenceOf(engine, context, engine->mintOpaque(context, obj));
   }
   if (name == "createSerializableError") {
     jsi::Value builtinArgs[1] = {argAt(runtime, args, count, 1)};
@@ -313,6 +321,20 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
     if (typeName.empty() || !buffer.isObject()) {
       return jsi::Value::undefined();
     }
+    jsi::Object bufObj = buffer.getObject(runtime);
+    if (bufObj.isArrayBuffer(runtime)) {
+      jsi::ArrayBuffer ab = bufObj.getArrayBuffer(runtime);
+      const size_t totalBytes = ab.size(runtime);
+      std::vector<uint8_t> copy(totalBytes);
+      if (totalBytes > 0) {
+        std::memcpy(copy.data(), ab.data(runtime), totalBytes);
+      }
+      const size_t byteOffset = static_cast<size_t>(std::max(0.0, numberArg(args, count, 2)));
+      const size_t length = static_cast<size_t>(std::max(0.0, numberArg(args, count, 3)));
+      return referenceOf(
+          engine, context,
+          engine->mintArrayBufferView(context, typeName, std::move(copy), byteOffset, length));
+    }
     jsi::Value builtinArgs[3] = {
         std::move(buffer), argAt(runtime, args, count, 2), argAt(runtime, args, count, 3)};
     return buildAndEncode(engine, context, typeName.c_str(), builtinArgs, 3);
@@ -323,9 +345,14 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
       return jsi::Value::undefined();
     }
     const std::string functionName = stringArg(runtime, args, count, 1);
+    jsi::Function fn = value.getObject(runtime).getFunction(runtime);
+    if (fn.isHostFunction(runtime)) {
+      return referenceOf(
+          engine, context,
+          engine->mintHostFunction(context, fn.getHostFunction(runtime), functionName));
+    }
     return referenceOf(engine, context,
-                       engine->serializableForFunction(context, value.getObject(runtime).getFunction(runtime),
-                                                       functionName));
+                       engine->serializableForFunction(context, fn, functionName));
   }
   if (name == "createSerializableWorklet") {
     const jsi::Value value = argAt(runtime, args, count, 0);
@@ -485,6 +512,13 @@ jsi::Value dispatchScheduling(const EnginePtr& engine, RuntimeContext& context, 
   if (name == "runOnUISync") {
     return engine->runOnUISync(context, argAt(runtime, args, count, 0));
   }
+  if (name == "scheduleOnRNDirect") {
+    const jsi::Value fn = argAt(runtime, args, count, 0);
+    const size_t argCount = count > 1 ? count - 1 : 0;
+    const jsi::Value* callArgs = argCount > 0 ? args + 1 : nullptr;
+    (void)engine->scheduleOnRNDirect(context, fn, callArgs, argCount);
+    return jsi::Value::undefined();
+  }
   if (name == "scheduleOnRN") {
     (void)engine->scheduleOnRn(context, argAt(runtime, args, count, 0), argAt(runtime, args, count, 1));
     return jsi::Value::undefined();
@@ -558,14 +592,45 @@ jsi::Value dispatchRuntime(const EnginePtr& engine, RuntimeContext& context, con
         engine->createWorkerRuntime(context, runtimeName, argAt(runtime, args, count, 1),
                                    boolArg(args, count, 4), boolArg(args, count, 5),
                                    boolArg(args, count, 7));
+    struct WorkerFinalizerHostObject final : jsi::HostObject {
+      std::weak_ptr<WorkletsEngine> owner;
+      uint32_t id;
+      WorkerFinalizerHostObject(std::weak_ptr<WorkletsEngine> o, uint32_t rid)
+          : owner(std::move(o)), id(rid) {}
+      ~WorkerFinalizerHostObject() override {
+        if (const std::shared_ptr<WorkletsEngine> eng = owner.lock()) {
+          eng->releaseWorkerRuntime(id);
+        }
+      }
+      jsi::Value get(jsi::Runtime&, const jsi::PropNameID&) override {
+        return jsi::Value::undefined();
+      }
+      std::vector<jsi::PropNameID> getPropertyNames(jsi::Runtime&) override { return {}; }
+    };
     jsi::Object handle(runtime);
     handle.setProperty(runtime, "name",
                        jsi::String::createFromUtf8(runtime, runtimeName));
     handle.setProperty(runtime, "runtimeId", jsi::Value(static_cast<double>(runtimeId)));
+    const std::string repr = "[WorkletRuntime \"" + runtimeName + "\"]";
+    handle.setProperty(
+        runtime, "toString",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "toString"), 0,
+            [repr](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
+              return jsi::Value(jsi::String::createFromUtf8(rt, repr));
+            }));
+    handle.setProperty(
+        runtime, "__nativeRuntime",
+        jsi::Object::createFromHostObject(
+            runtime, std::make_shared<WorkerFinalizerHostObject>(engine, runtimeId)));
     return jsi::Value(std::move(handle));
   }
   if (name == "abortWorkletRuntime") {
-    return jsi::Value(engine->abortWorkerRuntime(static_cast<uint32_t>(numberArg(args, count, 0))));
+    const uint32_t targetId = static_cast<uint32_t>(numberArg(args, count, 0));
+    if (targetId == kUiRuntimeId || targetId == kRnRuntimeId) {
+      throw jsi::JSError(runtime, "only Worker Runtimes can be aborted");
+    }
+    return jsi::Value(engine->abortWorkerRuntime(targetId));
   }
   if (name == "isRuntimeAlive") {
     return jsi::Value(engine->isRuntimeAlive(static_cast<uint32_t>(numberArg(args, count, 0))));

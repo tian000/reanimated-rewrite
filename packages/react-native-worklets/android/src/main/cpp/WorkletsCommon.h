@@ -26,7 +26,7 @@ namespace rnw {
 // --- explicit upper bounds (P2: every queue and table has a named cap) -------
 
 // Worker runtimes a process may create. Matches the JS-side host fallback bound.
-inline constexpr uint32_t kMaxWorkerRuntimes = 64;
+inline constexpr uint32_t kMaxWorkerRuntimes = 256;
 
 // Runtime ids: the reserved kinds, then workers above kFirstWorkerRuntimeId.
 // `RuntimeKind` in the pinned TS declarations numbers RN=1, UI=2, Worker=3; a

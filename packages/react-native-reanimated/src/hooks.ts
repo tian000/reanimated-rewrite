@@ -29,7 +29,7 @@ import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
 import { findNodeHandle } from './platformFunctions/findNodeHandle';
 import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
 import { addFrameTask } from './internal/frameLoop';
-import { monotonicNow, tryRequire } from './internal/runtime';
+import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
 import { makeMutable } from './mutables';
 import { ReducedMotionManager } from './reducedMotion';
@@ -119,6 +119,22 @@ function createHandleState<Style extends StyleProps>(updater: () => Style): Hand
  * Builds the updater that recomputes a style and drives the animations found in
  * it, mirroring the native `styleUpdater` worklet.
  */
+function uiNotifyUpdateProps(tag: number, updates: Record<string, unknown>): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    _updateProps?: (
+      operations: Array<{
+        tag: number;
+        shadowNodeWrapper: { tag: number };
+        updates: Record<string, unknown>;
+      }>
+    ) => void;
+  };
+  if (typeof g._updateProps === 'function') {
+    g._updateProps([{ tag, shadowNodeWrapper: { tag }, updates }]);
+  }
+}
+
 function createStyleUpdater<Style extends StyleProps>(
   state: HandleState<Style>,
   updater: () => Style
@@ -143,33 +159,92 @@ function createStyleUpdater<Style extends StyleProps>(
         value as Record<string, unknown>
       )[key];
     }
+    if (!IS_JEST && nextKeys.size > 0) {
+      const worklets = getNativeWorkletsBridge();
+      if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+        const descriptors = (
+          state.handle.viewDescriptors as unknown as {
+            shareableViewDescriptors?: { value?: Array<{ tag?: number }> };
+            sharableViewDescriptors?: { value?: Array<{ tag?: number }> };
+          }
+        );
+        const list =
+          descriptors?.shareableViewDescriptors?.value ??
+          descriptors?.sharableViewDescriptors?.value;
+        const tag =
+          Array.isArray(list) && list.length > 0 && typeof list[0]?.tag === 'number'
+            ? list[0].tag
+            : -1;
+        worklets.scheduleOnUI(uiNotifyUpdateProps, tag, value as Record<string, unknown>);
+      }
+    }
     for (const subscriber of Array.from(state.subscribers)) {
       subscriber();
     }
   };
 
+  let pendingStart: {
+    animation: ReturnType<typeof withStyleAnimation>;
+    current: unknown;
+    previous: ReturnType<typeof withStyleAnimation> | null;
+  } | null = null;
+
   return (): void => {
     const nextStyle = updater();
     if (!hasStyleAnimations(nextStyle)) {
       running = null;
+      pendingStart = null;
       publish(nextStyle);
       return;
     }
     const prevAnimation = running;
     const animation = withStyleAnimation(nextStyle);
     running = animation;
-    animation.onStart(
-      animation,
-      state.handle.initial.value,
-      monotonicNow(),
-      (prevAnimation ?? null) as unknown as typeof animation
-    );
-    publish(animation.current as Style);
+    const hasNativeUi =
+      !IS_JEST &&
+      (globalThis as unknown as { __workletsModuleProxy?: unknown }).__workletsModuleProxy !==
+        undefined;
+    if (hasNativeUi) {
+      pendingStart = {
+        animation,
+        current: state.handle.initial.value,
+        previous: prevAnimation,
+      };
+      // Publish initial resolved values immediately on first mount so native
+      // views render with their starting style before the first animation frame.
+      if (state.liveKeys.size === 0) {
+        animation.onStart(
+          animation,
+          state.handle.initial.value,
+          monotonicNow(),
+          (prevAnimation ?? null) as unknown as typeof animation
+        );
+        publish(animation.current as Style);
+      }
+    } else {
+      pendingStart = null;
+      animation.onStart(
+        animation,
+        state.handle.initial.value,
+        monotonicNow(),
+        (prevAnimation ?? null) as unknown as typeof animation
+      );
+      publish(animation.current as Style);
+    }
     if (taskId === null) {
       taskId = addFrameTask((timestamp) => {
         if (running === null) {
           taskId = null;
           return false;
+        }
+        if (pendingStart !== null && pendingStart.animation === running) {
+          running.onStart(
+            running,
+            pendingStart.current,
+            timestamp,
+            (pendingStart.previous ?? null) as unknown as typeof running
+          );
+          pendingStart = null;
         }
         const finished = running.onFrame(running, timestamp);
         publish(running.current as Style);
@@ -207,7 +282,22 @@ export function useAnimatedStyle<Style extends StyleProps>(
     stateRef.current = createHandleState<Style>(updater);
     const initialUpdater = createStyleUpdater(stateRef.current, updater);
     stateRef.current.handle.styleUpdaterContainer.current = initialUpdater;
-    initialUpdater();
+    try {
+      initialUpdater();
+    } catch (error) {
+      const errorUtils = (
+        globalThis as unknown as {
+          ErrorUtils?: {
+            getGlobalHandler?: () => (err: unknown, isFatal?: boolean) => void;
+          };
+        }
+      ).ErrorUtils;
+      if (!IS_JEST && typeof errorUtils?.getGlobalHandler === 'function') {
+        errorUtils.getGlobalHandler()(error, false);
+      } else {
+        throw error;
+      }
+    }
   }
   const state = stateRef.current;
 
@@ -215,10 +305,28 @@ export function useAnimatedStyle<Style extends StyleProps>(
     const styleUpdater =
       state.handle.styleUpdaterContainer.current ?? createStyleUpdater(state, updater);
     state.handle.styleUpdaterContainer.current = styleUpdater;
-    const mapperId = startMapper(styleUpdater);
+    let mapperId = -1;
+    try {
+      mapperId = startMapper(styleUpdater);
+    } catch (error) {
+      const errorUtils = (
+        globalThis as unknown as {
+          ErrorUtils?: {
+            getGlobalHandler?: () => (err: unknown, isFatal?: boolean) => void;
+          };
+        }
+      ).ErrorUtils;
+      if (!IS_JEST && typeof errorUtils?.getGlobalHandler === 'function') {
+        errorUtils.getGlobalHandler()(error, false);
+      } else {
+        throw error;
+      }
+    }
     return () => {
       state.handle.styleUpdaterContainer.current = undefined;
-      stopMapper(mapperId);
+      if (mapperId >= 0) {
+        stopMapper(mapperId);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state, dependenciesKey(dependencies)]);

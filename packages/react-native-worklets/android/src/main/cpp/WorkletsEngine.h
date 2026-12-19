@@ -157,6 +157,20 @@ class WorkletsEngine final : public CodecHost,
                               std::shared_ptr<NativeSerializable> unpackWorklet);
   std::shared_ptr<NativeSerializable> mintOpaque(RuntimeContext& context,
                                                  const facebook::jsi::Object& object);
+  std::shared_ptr<NativeSerializable> mintHostObject(RuntimeContext& context,
+                                                     std::shared_ptr<facebook::jsi::HostObject> hostObject);
+  std::shared_ptr<NativeSerializable> mintHostFunction(RuntimeContext& context,
+                                                       facebook::jsi::HostFunctionType hostFunction,
+                                                       std::string name);
+  std::shared_ptr<NativeSerializable> mintArrayBufferView(RuntimeContext& context,
+                                                          std::string typeName,
+                                                          std::vector<uint8_t> bufferBytes,
+                                                          size_t byteOffset,
+                                                          size_t length);
+  bool scheduleOnRNDirect(RuntimeContext& caller,
+                          const facebook::jsi::Value& callee,
+                          const facebook::jsi::Value* args,
+                          size_t count);
   std::shared_ptr<NativeSerializable> mintRemoteFunction(RuntimeContext& context,
                                                           const facebook::jsi::Function& function,
                                                           const std::string& name);
@@ -203,6 +217,7 @@ class WorkletsEngine final : public CodecHost,
                                bool enableLocking,
                                bool abortable);
   bool abortWorkerRuntime(uint32_t runtimeId);
+  void releaseWorkerRuntime(uint32_t runtimeId);
   [[nodiscard]] bool isRuntimeAlive(uint32_t runtimeId) const;
   facebook::jsi::Value uiRuntimeHolder(RuntimeContext& context);
   facebook::jsi::Value uiSchedulerHolder(RuntimeContext& context);
@@ -261,7 +276,9 @@ class WorkletsEngine final : public CodecHost,
   // Installs the globals every Worklet Runtime needs (`_WORKLET`,
   // `__RUNTIME_KIND`, `__WORKLETS_BUNDLE_MODE__`, `requestAnimationFrame`,
   // `queueMicrotask`, `performance`, `console`, the module proxy).
-  void installRuntimeGlobals(RuntimeContext& context, bool isUiRuntime);
+  void installRuntimeGlobals(RuntimeContext& context,
+                             bool isUiRuntime,
+                             bool enableEventLoop = true);
   void installFrameGlobals(RuntimeContext& context);
   void installConsoleGlobals(RuntimeContext& context);
   void installProxyObject(RuntimeContext& context);
@@ -297,6 +314,12 @@ class WorkletsEngine final : public CodecHost,
                                                  const std::shared_ptr<NativeSerializable>& serializable);
   facebook::jsi::Value materializeOpaque(RuntimeContext& context,
                                          const std::shared_ptr<NativeSerializable>& serializable);
+  facebook::jsi::Value materializeHostObject(RuntimeContext& context,
+                                             const std::shared_ptr<NativeSerializable>& serializable);
+  facebook::jsi::Value materializeHostFunction(RuntimeContext& context,
+                                               const std::shared_ptr<NativeSerializable>& serializable);
+  facebook::jsi::Value materializeArrayBufferView(RuntimeContext& context,
+                                                  const std::shared_ptr<NativeSerializable>& serializable);
   facebook::jsi::Value materializeCustom(RuntimeContext& context,
                                          const std::shared_ptr<NativeSerializable>& serializable);
   facebook::jsi::Value materializeBigInt(RuntimeContext& context,

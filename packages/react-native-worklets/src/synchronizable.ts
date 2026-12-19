@@ -46,6 +46,7 @@ export function createSynchronizable<TValue = unknown>(
 export function isSynchronizable<TValue>(
   value: unknown
 ): value is Synchronizable<TValue> {
+  'worklet';
   return (
     typeof value === 'object' &&
     value !== null &&
@@ -81,6 +82,17 @@ function decorateSynchronizable<TValue>(
   handle.getBlocking = () =>
     WorkletsModule.synchronizableGetBlocking<TValue>(syncRef);
   handle.setBlocking = (value) => {
+    if (typeof value === 'function') {
+      WorkletsModule.synchronizableLock(syncRef);
+      try {
+        const prev = WorkletsModule.synchronizableGetBlocking<TValue>(syncRef);
+        const next = (value as (prev: TValue) => TValue)(prev);
+        WorkletsModule.synchronizableSetBlocking<TValue>(syncRef, next);
+      } finally {
+        WorkletsModule.synchronizableUnlock(syncRef);
+      }
+      return;
+    }
     WorkletsModule.synchronizableSetBlocking<TValue>(syncRef, value as TValue);
   };
   handle.lock = () => {

@@ -110,6 +110,8 @@ void JavaBridge::initialize(JavaVM* vm, jclass moduleClass, jclass uiOperationsC
       uiOperationsClass_, "dispatchCommand", "(ILjava/lang/String;Ljava/lang/String;)Z");
   updateView_ = environment->GetStaticMethodID(
       uiOperationsClass_, "updateView", "(ILjava/lang/String;)Z");
+  getViewProp_ = environment->GetStaticMethodID(
+      uiOperationsClass_, "getViewProp", "(ILjava/lang/String;)Ljava/lang/String;");
   removeView_ = environment->GetStaticMethodID(uiOperationsClass_, "removeView", "(I)Z");
   RW_ASSERT(postToMain_ != nullptr && measure_ != nullptr && scrollTo_ != nullptr &&
             dispatchCommand_ != nullptr && updateView_ != nullptr && removeView_ != nullptr);
@@ -225,6 +227,38 @@ bool JavaBridge::updateViewProps(int32_t viewTag, const std::string& propsJson) 
   }
   environment->DeleteLocalRef(props);
   return updated == JNI_TRUE;
+}
+
+bool JavaBridge::getViewProp(int32_t viewTag, const std::string& propName, std::string& outValue) {
+  if (vm_ == nullptr || getViewProp_ == nullptr) {
+    return false;
+  }
+  JNIEnv* environment = env();
+  if (environment == nullptr) {
+    return false;
+  }
+  jstring prop = environment->NewStringUTF(propName.c_str());
+  if (prop == nullptr) {
+    return false;
+  }
+  auto value = static_cast<jstring>(environment->CallStaticObjectMethod(
+      uiOperationsClass_, getViewProp_, static_cast<jint>(viewTag), prop));
+  environment->DeleteLocalRef(prop);
+  if (environment->ExceptionCheck() == JNI_TRUE) {
+    environment->ExceptionDescribe();
+    environment->ExceptionClear();
+    return false;
+  }
+  if (value == nullptr) {
+    return false;
+  }
+  const char* chars = environment->GetStringUTFChars(value, nullptr);
+  if (chars != nullptr) {
+    outValue.assign(chars);
+    environment->ReleaseStringUTFChars(value, chars);
+  }
+  environment->DeleteLocalRef(value);
+  return true;
 }
 
 bool JavaBridge::removeView(int32_t viewTag) {

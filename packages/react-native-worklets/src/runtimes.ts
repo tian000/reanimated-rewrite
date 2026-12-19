@@ -258,8 +258,8 @@ function normalizeRuntimeConfig(
     : typeof queue === 'object' && queue !== null
       ? queue
       : undefined;
-  const enableEventLoop = config.enableEventLoop ?? true;
   const enableLocking = config.enableLocking ?? true;
+  const enableEventLoop = config.enableEventLoop ?? enableLocking;
   if (!enableLocking && enableEventLoop) {
     throw new Error(
       '[Worklets] The Event Loop cannot be enabled on a runtime without locking. Pass `enableEventLoop: false` together with `enableLocking: false`.'
