@@ -118,9 +118,65 @@ public final class WorkletsHttp {
 
   private WorkletsHttp() {}
 
+  private static byte[] decodeResponseText(byte[] bytes, String contentType) {
+    if (bytes == null || bytes.length == 0) {
+      return new byte[0];
+    }
+    int offset = 0;
+    java.nio.charset.Charset charset = null;
+    // BOM sniffing takes precedence over declared charset (WHATWG Encoding Standard).
+    if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF) {
+      charset = java.nio.charset.StandardCharsets.UTF_8;
+      offset = 3;
+    } else if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xFE) {
+      charset = java.nio.charset.StandardCharsets.UTF_16LE;
+      offset = 2;
+    } else if (bytes.length >= 2 && (bytes[0] & 0xFF) == 0xFE && (bytes[1] & 0xFF) == 0xFF) {
+      charset = java.nio.charset.StandardCharsets.UTF_16BE;
+      offset = 2;
+    }
+    if (charset == null && contentType != null) {
+      String lower = contentType.toLowerCase(java.util.Locale.US);
+      int idx = lower.indexOf("charset=");
+      if (idx >= 0) {
+        String label = lower.substring(idx + 8).trim();
+        int semi = label.indexOf(';');
+        if (semi >= 0) {
+          label = label.substring(0, semi).trim();
+        }
+        if (label.startsWith("\"") && label.endsWith("\"") && label.length() >= 2) {
+          label = label.substring(1, label.length() - 1).trim();
+        }
+        if ("iso-8859-1".equals(label) || "latin1".equals(label) || "latin-1".equals(label) || "ascii".equals(label) || "us-ascii".equals(label)) {
+          label = "windows-1252";
+        }
+        try {
+          charset = java.nio.charset.Charset.forName(label);
+        } catch (Exception ignored) {
+          charset = java.nio.charset.StandardCharsets.UTF_8;
+        }
+      }
+    }
+    if (charset == null) {
+      charset = java.nio.charset.StandardCharsets.UTF_8;
+    }
+    try {
+      java.nio.charset.CharsetDecoder decoder =
+          charset
+              .newDecoder()
+              .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+              .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE);
+      java.nio.CharBuffer decoded =
+          decoder.decode(java.nio.ByteBuffer.wrap(bytes, offset, bytes.length - offset));
+      return decoded.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    } catch (Exception ignored) {
+      return bytes;
+    }
+  }
+
   /**
    * Performs one HTTP request and returns {@code [status, statusText, headersJson, bodyBytes,
-   * finalUrl, errorMessage]}.
+   * finalUrl, errorMessage, decodedUtf8Bytes]}.
    */
   public static Object[] httpRequest(
       String method, String urlString, String headersJson, byte[] body) {
@@ -201,12 +257,22 @@ public final class WorkletsHttp {
       }
 
       String finalUrl = conn.getURL() != null ? conn.getURL().toString() : urlString;
+      String ctHeader = respHeaders.optString("content-type", "");
+      byte[] decodedUtf8 = decodeResponseText(responseBytes, ctHeader);
       return new Object[] {
-        Integer.valueOf(status), statusText, respHeaders.toString(), responseBytes, finalUrl, ""
+        Integer.valueOf(status),
+        statusText,
+        respHeaders.toString(),
+        responseBytes,
+        finalUrl,
+        "",
+        decodedUtf8
       };
     } catch (Exception err) {
       String msg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
-      return new Object[] {Integer.valueOf(0), "", "{}", new byte[0], urlString, msg};
+      return new Object[] {
+        Integer.valueOf(0), "", "{}", new byte[0], urlString, msg, new byte[0]
+      };
     } finally {
       if (conn != null) {
         conn.disconnect();

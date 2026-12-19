@@ -296,6 +296,18 @@ JavaBridge::HttpResponse JavaBridge::httpRequest(const std::string& method,
   }
   resp.finalUrl = readStr(4);
   resp.error = readStr(5);
+  if (environment->GetArrayLength(resultArr) >= 7) {
+    if (auto* textBytes =
+            static_cast<jbyteArray>(environment->GetObjectArrayElement(resultArr, 6))) {
+      const jsize n = environment->GetArrayLength(textBytes);
+      if (n > 0) {
+        resp.decodedText.resize(static_cast<size_t>(n));
+        environment->GetByteArrayRegion(textBytes, 0, n,
+                                        reinterpret_cast<jbyte*>(resp.decodedText.data()));
+      }
+      environment->DeleteLocalRef(textBytes);
+    }
+  }
   environment->DeleteLocalRef(resultArr);
   return resp;
 }

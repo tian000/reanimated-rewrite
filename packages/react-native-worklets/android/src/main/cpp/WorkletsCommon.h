@@ -120,6 +120,7 @@ class JavaBridge {
     std::string statusText;
     std::string headersJson;
     std::vector<uint8_t> body;
+    std::string decodedText;
     std::string finalUrl;
     std::string error;
   };
