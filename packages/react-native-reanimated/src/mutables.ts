@@ -62,6 +62,16 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
       unpack: (packed: unknown): object => {
         'worklet';
         const sync = packed as SynchronizableLike;
+        const listeners: Record<number, (val: unknown) => void> = {};
+        const notify = (val: unknown): void => {
+          const keys = Object.keys(listeners);
+          for (let i = 0; i < keys.length; i += 1) {
+            const fn = listeners[Number(keys[i])];
+            if (typeof fn === 'function') {
+              fn(val);
+            }
+          }
+        };
         return {
           _isReanimatedSharedValue: true,
           __sync: sync,
@@ -70,6 +80,7 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
           },
           set value(next: unknown) {
             sync.setBlocking(next);
+            notify(next);
           },
           get(): unknown {
             return sync.getBlocking();
@@ -80,13 +91,25 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
                 ? (next as (prev: unknown) => unknown)(sync.getBlocking())
                 : next;
             sync.setBlocking(v);
+            notify(v);
           },
-          modify(fn?: (prev: unknown) => unknown): void {
+          modify(fn?: (prev: unknown) => unknown, forceUpdate = true): void {
+            const prev = sync.getBlocking();
+            let updated = prev;
             if (typeof fn === 'function') {
-              const prev = sync.getBlocking();
-              const updated = fn(prev);
-              sync.setBlocking(updated !== undefined ? updated : prev);
+              const res = fn(prev);
+              updated = res !== undefined ? res : prev;
+              sync.setBlocking(updated);
             }
+            if (forceUpdate) {
+              notify(updated);
+            }
+          },
+          addListener(listenerID: number, listener: (val: unknown) => void): void {
+            listeners[listenerID] = listener;
+          },
+          removeListener(listenerID: number): void {
+            delete listeners[listenerID];
           },
         };
       },

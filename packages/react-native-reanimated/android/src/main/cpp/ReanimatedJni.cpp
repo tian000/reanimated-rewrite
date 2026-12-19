@@ -201,6 +201,43 @@ extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_u
             }
             return facebook::jsi::Value::null();
           }));
+  runtime->global().setProperty(
+      *runtime, "_obtainMountedViewProps",
+      facebook::jsi::Function::createFromHostFunction(
+          *runtime, facebook::jsi::PropNameID::forAscii(*runtime, "_obtainMountedViewProps"), 2,
+          [](facebook::jsi::Runtime& rt, const facebook::jsi::Value&,
+             const facebook::jsi::Value* args, size_t count) {
+            if (count < 1 || !args[0].isNumber()) {
+              return facebook::jsi::Value::null();
+            }
+            const int32_t tag = static_cast<int32_t>(args[0].getNumber());
+            if (tag < 0) {
+              return facebook::jsi::Value::null();
+            }
+            double rect[6] = {0, 0, 0, 0, 0, 0};
+            if (!rnr::platform::JavaBridge::shared().measureView(tag, rect)) {
+              return facebook::jsi::Value::null();
+            }
+            facebook::jsi::Object props(rt);
+            props.setProperty(rt, "left", facebook::jsi::Value(rect[0]));
+            props.setProperty(rt, "top", facebook::jsi::Value(rect[1]));
+            props.setProperty(rt, "width", facebook::jsi::Value(rect[2]));
+            props.setProperty(rt, "height", facebook::jsi::Value(rect[3]));
+            std::string opacityStr;
+            if (rnr::platform::JavaBridge::shared().getViewProp(tag, "opacity", opacityStr)) {
+              try {
+                props.setProperty(rt, "opacity", facebook::jsi::Value(std::stod(opacityStr)));
+              } catch (...) {
+                props.setProperty(rt, "opacity", facebook::jsi::Value(1.0));
+              }
+            }
+            std::string bgStr;
+            if (rnr::platform::JavaBridge::shared().getViewProp(tag, "backgroundColor", bgStr)) {
+              props.setProperty(
+                  rt, "backgroundColor", facebook::jsi::String::createFromUtf8(rt, bgStr));
+            }
+            return facebook::jsi::Value(std::move(props));
+          }));
   rnr::platform::logInfo("installed __reanimatedModuleProxy on UI runtime");
 }
 
