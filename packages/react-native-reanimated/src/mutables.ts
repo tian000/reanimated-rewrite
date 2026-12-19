@@ -263,7 +263,11 @@ function driveAnimation<Value>(
       animation.finished = true;
       animation.callback?.(true, animation.current as never);
     }
-    if (finished || !Object.is(prevValue, mutable._value)) {
+    if (
+      finished ||
+      !Object.is(prevValue, mutable._value) ||
+      (typeof mutable._value === 'object' && mutable._value !== null)
+    ) {
       notifyListeners(mutable);
       emitWrite(mutable);
     }
