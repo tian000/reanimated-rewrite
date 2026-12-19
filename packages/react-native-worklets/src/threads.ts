@@ -147,10 +147,9 @@ function uiAsyncRunner(
   }
 }
 
-/** Runs a worklet on the UI Runtime and settles a promise with its result. */
-export function runOnUIAsync<Args extends unknown[], ReturnValue>(
+function runOnUIAsyncFromRN<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
-  ...args: Args
+  args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
     const id = nextUiAsyncId++;
@@ -166,6 +165,116 @@ export function runOnUIAsync<Args extends unknown[], ReturnValue>(
       settleUiAsync
     );
   });
+}
+
+(
+  globalThis as unknown as {
+    __workletsRunOnUIAsyncRN?: typeof runOnUIAsyncFromRN;
+  }
+).__workletsRunOnUIAsyncRN = runOnUIAsyncFromRN;
+
+function uiWorkletAsyncSettler(callId: number, ok: boolean, payload: unknown): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    __workletsPendingAsync?: Record<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+    >;
+  };
+  const map = g.__workletsPendingAsync;
+  if (map === undefined) {
+    return;
+  }
+  const entry = map[callId];
+  if (entry === undefined) {
+    return;
+  }
+  delete map[callId];
+  if (ok) {
+    entry.resolve(payload);
+  } else {
+    entry.reject(payload);
+  }
+}
+
+function uiWorkletAsyncRunner(
+  callerRuntimeId: number,
+  callId: number,
+  fn: (...args: unknown[]) => unknown,
+  args: unknown[],
+  settler: (id: number, ok: boolean, payload: unknown) => void
+): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    __workletsModuleProxy?: {
+      scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
+    };
+  };
+  try {
+    const res = fn(...args);
+    g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(callerRuntimeId, settler, [
+      callId,
+      true,
+      res,
+    ]);
+  } catch (error) {
+    g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(callerRuntimeId, settler, [
+      callId,
+      false,
+      error,
+    ]);
+  }
+}
+
+/** Runs a worklet on the UI Runtime and settles a promise with its result. */
+export function runOnUIAsync<Args extends unknown[], ReturnValue>(
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): Promise<ReturnValue> {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    _WORKLET_RUNTIME_ID?: number;
+    __workletsNextAsyncId?: number;
+    __workletsPendingAsync?: Record<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+    >;
+    __workletsModuleProxy?: {
+      scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
+    };
+    __workletsRunOnUIAsyncRN?: (
+      fn: (...a: Args) => ReturnValue,
+      a: Args
+    ) => Promise<ReturnValue>;
+  };
+  if (g._WORKLET === true) {
+    const callerId = typeof g._WORKLET_RUNTIME_ID === 'number' ? g._WORKLET_RUNTIME_ID : 2;
+    return new Promise<ReturnValue>((resolve, reject) => {
+      const nextId = (g.__workletsNextAsyncId ?? 0) + 1;
+      g.__workletsNextAsyncId = nextId;
+      if (g.__workletsPendingAsync === undefined) {
+        g.__workletsPendingAsync = {};
+      }
+      g.__workletsPendingAsync[nextId] = {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      };
+      try {
+        g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(2, uiWorkletAsyncRunner, [
+          callerId,
+          nextId,
+          worklet,
+          args,
+          uiWorkletAsyncSettler,
+        ]);
+      } catch (err) {
+        delete g.__workletsPendingAsync[nextId];
+        reject(err);
+      }
+    });
+  }
+  return g.__workletsRunOnUIAsyncRN!(worklet, args);
 }
 
 /**

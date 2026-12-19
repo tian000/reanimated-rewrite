@@ -266,11 +266,63 @@ export function runOnRuntimeSyncWithId<Args extends unknown[], ReturnValue>(
   ) as ReturnValue;
 }
 
-/** Runs a worklet on the given Worklet Runtime and settles a promise with it. */
-export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
+function workletAsyncSettler(callId: number, ok: boolean, payload: unknown): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    __workletsPendingAsync?: Record<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+    >;
+  };
+  const map = g.__workletsPendingAsync;
+  if (map === undefined) {
+    return;
+  }
+  const entry = map[callId];
+  if (entry === undefined) {
+    return;
+  }
+  delete map[callId];
+  if (ok) {
+    entry.resolve(payload);
+  } else {
+    entry.reject(payload);
+  }
+}
+
+function workletAsyncRunner(
+  callerRuntimeId: number,
+  callId: number,
+  fn: (...args: unknown[]) => unknown,
+  args: unknown[],
+  settler: (id: number, ok: boolean, payload: unknown) => void
+): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    __workletsModuleProxy?: {
+      scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
+    };
+  };
+  try {
+    const res = fn(...args);
+    g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(callerRuntimeId, settler, [
+      callId,
+      true,
+      res,
+    ]);
+  } catch (error) {
+    g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(callerRuntimeId, settler, [
+      callId,
+      false,
+      error,
+    ]);
+  }
+}
+
+function runOnRuntimeAsyncFromRN<Args extends unknown[], ReturnValue>(
   workletRuntime: WorkletRuntime,
   worklet: (...args: Args) => ReturnValue,
-  ...args: Args
+  args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
     const runtimeId = (workletRuntime as { runtimeId?: number }).runtimeId;
@@ -303,11 +355,10 @@ export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
   });
 }
 
-/** Runs a worklet on the Worklet Runtime with the given id, as a promise. */
-export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
+function runOnRuntimeAsyncWithIdFromRN<Args extends unknown[], ReturnValue>(
   runtimeId: number,
   worklet: (...args: Args) => ReturnValue,
-  ...args: Args
+  args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
     if (
@@ -340,6 +391,129 @@ export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
     };
     scheduleOnRuntimeWithId(runtimeId, onRuntime);
   });
+}
+
+(
+  globalThis as unknown as {
+    __workletsRunOnRuntimeAsyncRN?: typeof runOnRuntimeAsyncFromRN;
+    __workletsRunOnRuntimeAsyncWithIdRN?: typeof runOnRuntimeAsyncWithIdFromRN;
+  }
+).__workletsRunOnRuntimeAsyncRN = runOnRuntimeAsyncFromRN;
+(
+  globalThis as unknown as {
+    __workletsRunOnRuntimeAsyncWithIdRN?: typeof runOnRuntimeAsyncWithIdFromRN;
+  }
+).__workletsRunOnRuntimeAsyncWithIdRN = runOnRuntimeAsyncWithIdFromRN;
+
+/** Runs a worklet on the given Worklet Runtime and settles a promise with it. */
+export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
+  workletRuntime: WorkletRuntime,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): Promise<ReturnValue> {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    _WORKLET_RUNTIME_ID?: number;
+    __workletsNextAsyncId?: number;
+    __workletsPendingAsync?: Record<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+    >;
+    __workletsModuleProxy?: {
+      scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
+    };
+    __workletsRunOnRuntimeAsyncRN?: (
+      rt: WorkletRuntime,
+      fn: (...a: Args) => ReturnValue,
+      a: Args
+    ) => Promise<ReturnValue>;
+  };
+  if (g._WORKLET === true) {
+    const targetId = (workletRuntime as { runtimeId?: number })?.runtimeId;
+    const callerId = typeof g._WORKLET_RUNTIME_ID === 'number' ? g._WORKLET_RUNTIME_ID : 2;
+    return new Promise<ReturnValue>((resolve, reject) => {
+      if (typeof targetId !== 'number') {
+        reject(new Error('[Worklets] Invalid Worklet Runtime.'));
+        return;
+      }
+      const nextId = (g.__workletsNextAsyncId ?? 0) + 1;
+      g.__workletsNextAsyncId = nextId;
+      if (g.__workletsPendingAsync === undefined) {
+        g.__workletsPendingAsync = {};
+      }
+      g.__workletsPendingAsync[nextId] = {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      };
+      try {
+        g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(targetId, workletAsyncRunner, [
+          callerId,
+          nextId,
+          worklet,
+          args,
+          workletAsyncSettler,
+        ]);
+      } catch (err) {
+        delete g.__workletsPendingAsync[nextId];
+        reject(err);
+      }
+    });
+  }
+  return g.__workletsRunOnRuntimeAsyncRN!(workletRuntime, worklet, args);
+}
+
+/** Runs a worklet on the Worklet Runtime with the given id, as a promise. */
+export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
+  runtimeId: number,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): Promise<ReturnValue> {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    _WORKLET_RUNTIME_ID?: number;
+    __workletsNextAsyncId?: number;
+    __workletsPendingAsync?: Record<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+    >;
+    __workletsModuleProxy?: {
+      scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
+    };
+    __workletsRunOnRuntimeAsyncWithIdRN?: (
+      id: number,
+      fn: (...a: Args) => ReturnValue,
+      a: Args
+    ) => Promise<ReturnValue>;
+  };
+  if (g._WORKLET === true) {
+    const callerId = typeof g._WORKLET_RUNTIME_ID === 'number' ? g._WORKLET_RUNTIME_ID : 2;
+    return new Promise<ReturnValue>((resolve, reject) => {
+      const nextId = (g.__workletsNextAsyncId ?? 0) + 1;
+      g.__workletsNextAsyncId = nextId;
+      if (g.__workletsPendingAsync === undefined) {
+        g.__workletsPendingAsync = {};
+      }
+      g.__workletsPendingAsync[nextId] = {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+      };
+      try {
+        g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(runtimeId, workletAsyncRunner, [
+          callerId,
+          nextId,
+          worklet,
+          args,
+          workletAsyncSettler,
+        ]);
+      } catch (err) {
+        delete g.__workletsPendingAsync[nextId];
+        reject(err);
+      }
+    });
+  }
+  return g.__workletsRunOnRuntimeAsyncWithIdRN!(runtimeId, worklet, args);
 }
 
 /** The handle of the UI Worklet Runtime. */
