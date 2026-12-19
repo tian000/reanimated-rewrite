@@ -817,6 +817,7 @@ const withRepeatImpl = <T extends AnimatableValue>(
       if (!finished) {
         return false;
       }
+      inner.callback?.(true, inner.current as never);
       repeat.reps += 1;
       if (!infinite && repeat.reps >= numberOfReps) {
         return true;

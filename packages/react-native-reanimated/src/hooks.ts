@@ -723,7 +723,10 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
   handlersRef.current = typeof handlers === 'function' ? { onScroll: handlers } : handlers;
   void dependencies;
 
-  if (processedRef.current === null) {
+  const depsKey = dependenciesKey(dependencies);
+  const lastDepsRef = React.useRef<string>(depsKey);
+  if (processedRef.current === null || lastDepsRef.current !== depsKey) {
+    lastDepsRef.current = depsKey;
     processedRef.current = (event: { nativeEvent: Record<string, unknown> }): void => {
       const normalized = normalizeScrollEvent(event as Record<string, unknown>);
       const name = String(normalized.eventName ?? 'onScroll');

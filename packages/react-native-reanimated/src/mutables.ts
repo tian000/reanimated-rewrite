@@ -215,6 +215,10 @@ function startAnimation<Value>(mutable: Mutable<Value>, animation: AnimationObje
     return;
   }
   const previous = (mutable._animation ?? null) as AnimationObject | null;
+  if (previous !== null && previous !== animation) {
+    previous.cancelled = true;
+    previous.callback?.(false, mutable._value as never);
+  }
   const hasNativeUi =
     !IS_JEST &&
     (globalThis as unknown as { __workletsModuleProxy?: unknown }).__workletsModuleProxy !==
