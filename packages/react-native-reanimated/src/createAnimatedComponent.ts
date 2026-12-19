@@ -738,7 +738,12 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
     }, [subscriptionKey]);
 
     React.useEffect(() => {
-      if (IS_JEST || props.entering === undefined || props.entering === null) {
+      if (
+        IS_JEST ||
+        props.entering === undefined ||
+        props.entering === null ||
+        props.nativeID !== undefined
+      ) {
         return;
       }
       const rawTag = viewTagOf(hostRef.current) ?? findNodeHandle(hostRef.current as never);
@@ -839,9 +844,20 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
     const layoutTaskRef = React.useRef<number | null>(null);
 
     const flatLayoutStyle: Record<string, unknown> = {};
-    for (const item of flattenStyles(props.style)) {
-      if (item !== null && typeof item === 'object') {
-        Object.assign(flatLayoutStyle, item);
+    const rnMod = tryRequire<{
+      StyleSheet?: { flatten?: (s: unknown) => Record<string, unknown> | undefined };
+    }>('react-native');
+    const rnFlattened =
+      rnMod?.StyleSheet !== undefined && typeof rnMod.StyleSheet.flatten === 'function'
+        ? rnMod.StyleSheet.flatten(props.style)
+        : undefined;
+    if (rnFlattened !== undefined && rnFlattened !== null && typeof rnFlattened === 'object') {
+      Object.assign(flatLayoutStyle, rnFlattened);
+    } else {
+      for (const item of flattenStyles(props.style)) {
+        if (item !== null && typeof item === 'object') {
+          Object.assign(flatLayoutStyle, item);
+        }
       }
     }
     const layoutW = typeof flatLayoutStyle.width === 'number' ? flatLayoutStyle.width : undefined;
