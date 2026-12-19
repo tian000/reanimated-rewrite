@@ -1714,6 +1714,7 @@ jsi::Value WorkletsEngine::runOnUISync(RuntimeContext& caller, const jsi::Value&
         }
         try {
           const jsi::Value value = self->invokeWorklet(*context, *payload, nullptr, 0);
+          (void)runtime.drainMicrotasks();
           result.frame = self->codec_.encode(*context, value);
           result.ok = result.frame != nullptr;
           if (!result.ok) {
@@ -1925,10 +1926,14 @@ jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
 
   uint32_t remoteId = 0;
   std::shared_ptr<NativeSerializable> payload = resolveReference(caller, callee);
+  RnJobKind jobKind = RnJobKind::CallRemote;
+  std::shared_ptr<NativeSerializable> workletCallee;
   if (payload != nullptr && payload->kind() == SerializableKind::RemoteFunction) {
     remoteId = payload->remoteId();
+  } else if (payload != nullptr && payload->kind() == SerializableKind::Worklet) {
+    jobKind = RnJobKind::CallCallee;
+    workletCallee = payload;
   } else {
-    // Only a function value can be registered as a remote function.
     if (!callee.isObject() || !callee.getObject(callerRuntime).isFunction(callerRuntime)) {
       throw jsi::JSError(callerRuntime, "runOnRNSync: the function is not callable");
     }
@@ -1936,13 +1941,18 @@ jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
     const jsi::Value tagged = function.getProperty(callerRuntime, "__remoteFunctionId");
     if (tagged.isNumber()) {
       remoteId = static_cast<uint32_t>(tagged.getNumber());
-    } else {
+    } else if (caller.runtimeId == kRnRuntimeId) {
       const std::shared_ptr<NativeSerializable> minted =
           mintRemoteFunction(caller, function, std::string());
       if (minted == nullptr) {
         throw jsi::JSError(callerRuntime, "runOnRNSync: could not register the function");
       }
       remoteId = minted->remoteId();
+    } else {
+      // Never pass a UI/Worker jsi::Function to the RN Hermes runtime (SIGSEGV).
+      throw jsi::JSError(
+          callerRuntime,
+          "runOnRNSync: cannot call a function defined on a Worklet Runtime on the RN Runtime");
     }
   }
 
@@ -1952,7 +1962,7 @@ jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
   }
   auto waiter = std::make_shared<SyncWaiter>();
   const bool scheduled =
-      scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, argsFrame, remoteId, waiter});
+      scheduleRnJob(RnJob{jobKind, workletCallee, argsFrame, remoteId, waiter});
   if (!scheduled) {
     endWaitForRn();
     throw jsi::JSError(callerRuntime, "runOnRNSync: the JS queue refused the call");
@@ -2126,6 +2136,7 @@ jsi::Value WorkletsEngine::runOnRuntimeSync(RuntimeContext& caller,
       return;
     }
     const jsi::Value value = self->callSerializable(*context, payload, nullptr);
+    (void)runtime.drainMicrotasks();
     result.frame = self->codec_.encode(*context, value);
     result.ok = result.frame != nullptr;
     if (!result.ok) {

@@ -137,6 +137,7 @@ bool UiRuntimeHost::start(std::function<void(jsi::Runtime&)> onReady) {
 
   auto config = ::hermes::vm::RuntimeConfig::Builder()
                     .withCompilationMode(::hermes::vm::ForceEagerCompilation)
+                    .withMicrotaskQueue(true)
                     .build();
   runtime_ = facebook::hermes::makeHermesRuntime(config);
   if (runtime_ == nullptr) {
@@ -387,6 +388,7 @@ void WorkerRuntimeHost::threadMain(std::shared_ptr<SyncWaiter> ready,
                                    std::function<void(jsi::Runtime&)> onReady) {
   auto config = ::hermes::vm::RuntimeConfig::Builder()
                     .withCompilationMode(::hermes::vm::ForceEagerCompilation)
+                    .withMicrotaskQueue(enableEventLoop_)
                     .build();
   runtime_ = facebook::hermes::makeHermesRuntime(config);
   if (runtime_ == nullptr) {
@@ -510,7 +512,7 @@ bool WorkerRuntimeHost::postJob(std::function<void(jsi::Runtime&)> job) {
 SyncOutcome WorkerRuntimeHost::runSync(SyncBody body) {
   SyncOutcome failure;
   if (!alive_.load(std::memory_order_acquire)) {
-    failure.error = "the Worklet Runtime is not running";
+    failure.error = "the Worklet Runtime was aborted or is not running";
     return failure;
   }
   auto waiter = std::make_shared<SyncWaiter>();

@@ -630,7 +630,13 @@ jsi::Value dispatchRuntime(const EnginePtr& engine, RuntimeContext& context, con
     if (targetId == kUiRuntimeId || targetId == kRnRuntimeId) {
       throw jsi::JSError(runtime, "only Worker Runtimes can be aborted");
     }
-    return jsi::Value(engine->abortWorkerRuntime(targetId));
+    const bool wasAlive = engine->isRuntimeAlive(targetId);
+    const bool aborted = engine->abortWorkerRuntime(targetId);
+    if (wasAlive && !aborted) {
+      throw jsi::JSError(
+          runtime, "[Worklets] This Worklet Runtime was not created with `abortable: true`.");
+    }
+    return jsi::Value(aborted);
   }
   if (name == "isRuntimeAlive") {
     return jsi::Value(engine->isRuntimeAlive(static_cast<uint32_t>(numberArg(args, count, 0))));

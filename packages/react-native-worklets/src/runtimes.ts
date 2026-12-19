@@ -14,11 +14,26 @@ import { RuntimeKind } from './runtimeKind';
 import { scheduleOnRN } from './threads';
 import { WorkletsModule } from './WorkletsModule';
 
+const kRuntimeAbortedError =
+  '[Worklets] The Worklet Runtime was aborted or destroyed before the worklet finished.';
+
 let nextAsyncCallId = 1;
 const pendingAsyncCalls = new Map<
   number,
-  { resolve: (value: unknown) => void; reject: (error: unknown) => void }
+  {
+    runtimeId: number;
+    started: boolean;
+    resolve: (value: unknown) => void;
+    reject: (error: unknown) => void;
+  }
 >();
+
+function markAsyncCallStarted(id: number): void {
+  const entry = pendingAsyncCalls.get(id);
+  if (entry !== undefined) {
+    entry.started = true;
+  }
+}
 
 function settleAsyncCall(id: number, ok: boolean, value: unknown): void {
   const entry = pendingAsyncCalls.get(id);
@@ -188,16 +203,19 @@ export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
       typeof WorkletsModule.isRuntimeAlive === 'function' &&
       !WorkletsModule.isRuntimeAlive(runtimeId)
     ) {
-      reject(new Error('[Worklets] Worklet Runtime has been aborted.'));
+      reject(new Error(kRuntimeAbortedError));
       return;
     }
     const id = nextAsyncCallId++;
     pendingAsyncCalls.set(id, {
+      runtimeId: typeof runtimeId === 'number' ? runtimeId : -1,
+      started: false,
       resolve: resolve as (v: unknown) => void,
       reject,
     });
     const onRuntime = (): void => {
       'worklet';
+      scheduleOnRN(markAsyncCallStarted, id);
       try {
         const res = worklet(...args);
         scheduleOnRN(settleAsyncCall, id, true, res);
@@ -220,16 +238,19 @@ export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
       typeof WorkletsModule.isRuntimeAlive === 'function' &&
       !WorkletsModule.isRuntimeAlive(runtimeId)
     ) {
-      reject(new Error('[Worklets] Worklet Runtime has been aborted.'));
+      reject(new Error(kRuntimeAbortedError));
       return;
     }
     const id = nextAsyncCallId++;
     pendingAsyncCalls.set(id, {
+      runtimeId,
+      started: false,
       resolve: resolve as (v: unknown) => void,
       reject,
     });
     const onRuntime = (): void => {
       'worklet';
+      scheduleOnRN(markAsyncCallStarted, id);
       try {
         const res = worklet(...args);
         scheduleOnRN(settleAsyncCall, id, true, res);
@@ -258,7 +279,30 @@ export function getUISchedulerHolder(): object {
  * runtime, and the UI Runtime, answer `false`.
  */
 export function abortWorkletRuntime(runtimeId: number): boolean {
-  return WorkletsModule.abortWorkletRuntime(runtimeId);
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __workletsModuleProxy?: { abortWorkletRuntime?: (id: number) => boolean };
+  };
+  if (g._WORKLET === true) {
+    if (
+      g.__workletsModuleProxy !== undefined &&
+      typeof g.__workletsModuleProxy.abortWorkletRuntime === 'function'
+    ) {
+      return g.__workletsModuleProxy.abortWorkletRuntime(runtimeId);
+    }
+    return false;
+  }
+  const aborted = WorkletsModule.abortWorkletRuntime(runtimeId);
+  if (aborted) {
+    for (const [callId, entry] of Array.from(pendingAsyncCalls.entries())) {
+      if (entry.runtimeId === runtimeId && !entry.started) {
+        pendingAsyncCalls.delete(callId);
+        entry.reject(new Error(kRuntimeAbortedError));
+      }
+    }
+  }
+  return aborted;
 }
 
 function normalizeRuntimeConfig(

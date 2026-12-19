@@ -8,6 +8,7 @@
 #include <cstring>
 #include <pthread.h>
 #include <sys/prctl.h>
+#include <time.h>
 
 #include "reanimated_core/Assert.h"
 #include "reanimated_core/ThreadSafety.h"
@@ -62,10 +63,12 @@ void logError(const char* fmt, ...) {
 }
 
 double nowMs() noexcept {
+  struct timespec ts {};
+  if (::clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+    return static_cast<double>(ts.tv_sec) * 1000.0 + static_cast<double>(ts.tv_nsec) / 1e6;
+  }
   using Clock = std::chrono::steady_clock;
-  static const Clock::time_point start = Clock::now();
-  const auto elapsed = Clock::now() - start;
-  return std::chrono::duration<double, std::milli>(elapsed).count();
+  return std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
 }
 
 // --- JavaBridge -------------------------------------------------------------
