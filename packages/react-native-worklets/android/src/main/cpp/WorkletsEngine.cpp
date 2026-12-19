@@ -1876,6 +1876,23 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintRemoteFunction(
     return nullptr;
   }
   payload->setRemote(context.runtimeId, remoteId, name);
+  const uint32_t ownerRuntimeId = context.runtimeId;
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  payload->setOnDestroy([weak, ownerRuntimeId, remoteId]() {
+    const std::shared_ptr<WorkletsEngine> eng = weak.lock();
+    if (eng == nullptr) {
+      return;
+    }
+    if (ownerRuntimeId == kRnRuntimeId) {
+      (void)eng->scheduleRnJob(RnJob{RnJobKind::ReleaseRemote, nullptr, nullptr, remoteId, nullptr});
+    } else {
+      (void)eng->postToRuntime(ownerRuntimeId, [weak, remoteId](jsi::Runtime&) {
+        if (const std::shared_ptr<WorkletsEngine> live = weak.lock()) {
+          live->remoteFunctions_.remove(remoteId);
+        }
+      });
+    }
+  });
   (void)runtime;
   return payload;
 }
@@ -3232,6 +3249,10 @@ void WorkletsEngine::runRnJob(RnJob& job) {
   jsi::Value result = jsi::Value::undefined();
   std::string error;
   try {
+    if (job.kind == RnJobKind::ReleaseRemote) {
+      remoteFunctions_.remove(job.remoteId);
+      return;
+    }
     if (job.kind == RnJobKind::CallRemote) {
       const std::shared_ptr<jsi::Object> fnObj = remoteFunctions_.object(job.remoteId);
       if (fnObj == nullptr) {
