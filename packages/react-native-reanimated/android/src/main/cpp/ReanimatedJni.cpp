@@ -1,3 +1,4 @@
+#include <dlfcn.h>
 #include <jni.h>
 
 #include <jsi/jsi.h>
@@ -244,27 +245,57 @@ extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_u
 extern "C" JNIEXPORT void JNICALL
 Java_com_reanimatedrewrite_reanimated_ReanimatedUiOperations_nativeDispatchScrollEvent(
     JNIEnv*, jclass, jint viewTag, jdouble x, jdouble y) {
-  auto* runtime = gUiRuntime.load(std::memory_order_acquire);
-  if (runtime == nullptr) {
-    return;
-  }
-  try {
-    const facebook::jsi::Value fn =
-        runtime->global().getProperty(*runtime, "__reanimatedDispatchScrollEvent");
-    if (!fn.isObject() || !fn.getObject(*runtime).isFunction(*runtime)) {
+  struct ScrollArgs {
+    jint viewTag;
+    jdouble x;
+    jdouble y;
+  };
+  ScrollArgs payload{viewTag, x, y};
+  const auto dispatch = [](void* rawRuntime, void* rawArgs) {
+    auto* runtime = static_cast<facebook::jsi::Runtime*>(rawRuntime);
+    const auto* a = static_cast<const ScrollArgs*>(rawArgs);
+    if (runtime == nullptr || a == nullptr) {
       return;
     }
-    const facebook::jsi::Value args[3] = {
-        facebook::jsi::Value(static_cast<double>(viewTag)),
-        facebook::jsi::Value(x),
-        facebook::jsi::Value(y),
-    };
-    (void)fn.getObject(*runtime).getFunction(*runtime).call(
-        *runtime, static_cast<const facebook::jsi::Value*>(args), static_cast<size_t>(3));
-  } catch (const facebook::jsi::JSError& err) {
-    rnr::platform::logError("nativeDispatchScrollEvent error: %s", err.getMessage().c_str());
-  } catch (const std::exception& err) {
-    rnr::platform::logError("nativeDispatchScrollEvent error: %s", err.what());
+    try {
+      const facebook::jsi::Value fn =
+          runtime->global().getProperty(*runtime, "__reanimatedDispatchScrollEvent");
+      if (!fn.isObject() || !fn.getObject(*runtime).isFunction(*runtime)) {
+        return;
+      }
+      const facebook::jsi::Value args[3] = {
+          facebook::jsi::Value(static_cast<double>(a->viewTag)),
+          facebook::jsi::Value(a->x),
+          facebook::jsi::Value(a->y),
+      };
+      (void)fn.getObject(*runtime).getFunction(*runtime).call(
+          *runtime, static_cast<const facebook::jsi::Value*>(args), static_cast<size_t>(3));
+    } catch (const facebook::jsi::JSError& err) {
+      rnr::platform::logError("nativeDispatchScrollEvent error: %s", err.getMessage().c_str());
+    } catch (const std::exception& err) {
+      rnr::platform::logError("nativeDispatchScrollEvent error: %s", err.what());
+    }
+  };
+  using WithUiRuntimeFn = void (*)(void (*)(void*, void*), void*);
+  static WithUiRuntimeFn sWithUiRuntime = []() -> WithUiRuntimeFn {
+    void* lib = dlopen("librnworklets.so", RTLD_NOLOAD | RTLD_LAZY);
+    if (lib == nullptr) {
+      lib = dlopen("librnworklets.so", RTLD_LAZY);
+    }
+    if (lib != nullptr) {
+      if (void* sym = dlsym(lib, "rnworklets_with_ui_runtime")) {
+        return reinterpret_cast<WithUiRuntimeFn>(sym);
+      }
+    }
+    return reinterpret_cast<WithUiRuntimeFn>(dlsym(RTLD_DEFAULT, "rnworklets_with_ui_runtime"));
+  }();
+  if (sWithUiRuntime != nullptr) {
+    sWithUiRuntime(dispatch, &payload);
+    return;
+  }
+  auto* runtime = gUiRuntime.load(std::memory_order_acquire);
+  if (runtime != nullptr) {
+    dispatch(runtime, &payload);
   }
 }
 

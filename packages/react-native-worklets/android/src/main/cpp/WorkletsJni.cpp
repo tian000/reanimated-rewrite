@@ -142,6 +142,25 @@ extern "C" JNIEXPORT void JNICALL Java_com_reanimatedrewrite_worklets_WorkletsMo
   releaseEngine(engine);
 }
 
+extern "C" __attribute__((visibility("default"))) void rnworklets_with_ui_runtime(
+    void (*fn)(void*, void*), void* ctx) {
+  const std::shared_ptr<WorkletsEngine> engine = liveEngine();
+  if (engine == nullptr || fn == nullptr) {
+    return;
+  }
+  struct Wrapper {
+    void (*fn)(void*, void*);
+    void* ctx;
+  };
+  Wrapper wrapper{fn, ctx};
+  engine->withUiRuntime(
+      [](facebook::jsi::Runtime& rt, void* raw) {
+        auto* w = static_cast<Wrapper*>(raw);
+        w->fn(&rt, w->ctx);
+      },
+      &wrapper);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeDrainMainQueue(JNIEnv*, jclass) {
   const std::shared_ptr<WorkletsEngine> engine = liveEngine();

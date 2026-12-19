@@ -292,10 +292,13 @@ void UiRuntimeHost::drain(bool frameDue) {
   activeRuntime_ = &runtime;
   if (frameDue) {
     context_.rootTaskId.fetch_add(1, std::memory_order_acq_rel);
-    runtime.global().setProperty(runtime, "__frameTimestamp", jsi::Value(android::nowMs()));
+    const double frameTs = android::nowMs();
+    context_.frameTimestampMs.store(frameTs, std::memory_order_release);
+    runtime.global().setProperty(runtime, "__frameTimestamp", jsi::Value(frameTs));
     (void)runLoop_.runFrame();
     (void)runtime.drainMicrotasks();
     runtime.global().setProperty(runtime, "__frameTimestamp", jsi::Value::undefined());
+    context_.frameTimestampMs.store(0.0, std::memory_order_release);
     executedJobs_.fetch_add(1, std::memory_order_acq_rel);
     if (runLoop_.queuedFrameCallbacks() > 0 || runLoop_.queuedFrameFinalizers() > 0) {
       if (!armChoreographerFrame()) {
@@ -321,6 +324,14 @@ void UiRuntimeHost::drain(bool frameDue) {
     wakeMainLooper();
   }
   activeRuntime_ = nullptr;
+}
+
+void UiRuntimeHost::withGuardedRuntime(void (*fn)(jsi::Runtime&, void*), void* ctx) {
+  if (fn == nullptr || !running_.load(std::memory_order_acquire) || guarded_ == nullptr) {
+    return;
+  }
+  reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
+  fn(access.runtime(), ctx);
 }
 
 SyncOutcome UiRuntimeHost::runSync(SyncBody body) {

@@ -55,6 +55,7 @@ struct RuntimeContext {
   uint64_t workletInvocations{0};
   uint64_t encodeFallbacks{0};
   std::atomic<uint64_t> rootTaskId{1};
+  std::atomic<double> frameTimestampMs{0.0};
 
   [[nodiscard]] bool valid() const noexcept { return runtime != nullptr; }
 

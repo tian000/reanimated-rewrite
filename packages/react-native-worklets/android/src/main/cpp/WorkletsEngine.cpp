@@ -483,8 +483,8 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
               }
               const bool posted = engine->postScheduled(
                   runtimeId, slot,
-                  [callback, handle, isFrame, cancelledRafMu, cancelledRaf, frameNotifyArmed,
-                   isUiFrameSlot, currentFrameTs](jsi::Runtime& target) {
+                  [weak, runtimeId, callback, handle, isFrame, cancelledRafMu, cancelledRaf,
+                   frameNotifyArmed, isUiFrameSlot](jsi::Runtime& target) {
                     if (isUiFrameSlot) {
                       frameNotifyArmed->store(false, std::memory_order_release);
                     }
@@ -495,10 +495,14 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                           return;
                         }
                       }
-                      double frameTs = currentFrameTs->load(std::memory_order_acquire);
+                      double frameTs = 0.0;
+                      if (const std::shared_ptr<WorkletsEngine> eng = weak.lock()) {
+                        if (RuntimeContext* ctx = eng->contextOf(runtimeId)) {
+                          frameTs = ctx->frameTimestampMs.load(std::memory_order_acquire);
+                        }
+                      }
                       if (frameTs <= 0.0) {
                         frameTs = android::nowMs();
-                        currentFrameTs->store(frameTs, std::memory_order_release);
                       }
                       const jsi::Value ts(frameTs);
                       (void)callback->call(target, &ts, static_cast<size_t>(1));
@@ -2775,6 +2779,13 @@ bool WorkletsEngine::drainMainQueue() {
   }
   ui_->drain(false);
   return true;
+}
+
+void WorkletsEngine::withUiRuntime(void (*fn)(jsi::Runtime&, void*), void* ctx) {
+  if (ui_ == nullptr) {
+    return;
+  }
+  ui_->withGuardedRuntime(fn, ctx);
 }
 
 void WorkletsEngine::runRnJob(RnJob& job) {

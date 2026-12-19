@@ -147,6 +147,9 @@ class UiRuntimeHost final : public reanimated_core::FrameRequester {
   // Synchronous call from another thread; bounded by kSyncWaitTimeoutMs.
   SyncOutcome runSync(SyncBody body);
 
+  // Executes `fn` while holding `guarded_->acquire()` (TLA+ OwnershipMachine).
+  void withGuardedRuntime(void (*fn)(facebook::jsi::Runtime&, void*), void* ctx);
+
   // reanimated_core::FrameRequester (called with no core lock held, P5).
   void requestPlatformFrame() override;
 
