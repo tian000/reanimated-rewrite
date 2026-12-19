@@ -104,7 +104,7 @@ export function assertEasingIsWorklet(_easing: EasingFunction | EasingFunctionFa
   // The JS runtime evaluates easing on the JS thread, so any function is valid.
 }
 
-type DecorationKind = 'number' | 'string' | 'color' | 'object';
+type DecorationKind = 'number' | 'string' | 'color' | 'array' | 'object';
 
 interface Decoration {
   kind: DecorationKind;
@@ -114,10 +114,22 @@ interface Decoration {
   suffix?: string;
   startColor?: string;
   endColor?: string;
+  startArray?: number[];
+  endArray?: number[];
   keys?: string[];
 }
 
 function resolveDecoration(current: unknown, toValue: unknown): Decoration | null {
+  if (Array.isArray(toValue)) {
+    const startArr = Array.isArray(current) ? current : toValue;
+    return {
+      kind: 'array',
+      start: 0,
+      end: 1,
+      startArray: startArr.map((v) => (typeof v === 'number' ? v : Number(v) || 0)),
+      endArray: toValue.map((v) => (typeof v === 'number' ? v : Number(v) || 0)),
+    };
+  }
   if (typeof toValue === 'number') {
     const startNumber = typeof current === 'number' ? current : Number(current);
     return { kind: 'number', start: Number.isFinite(startNumber) ? startNumber : 0, end: toValue };
@@ -165,6 +177,18 @@ function applyDecoration(decoration: Decoration, normalized: number, animation: 
         decoration.startColor as string,
         decoration.endColor as string,
       ]);
+      return;
+    }
+    case 'array': {
+      const startArr = decoration.startArray ?? [];
+      const endArr = decoration.endArray ?? [];
+      const out: number[] = [];
+      for (let i = 0; i < endArr.length; i += 1) {
+        const from = startArr[i] ?? 0;
+        const to = endArr[i] ?? 0;
+        out.push(from + (to - from) * normalized);
+      }
+      animation.current = out as never;
       return;
     }
     case 'object': {
