@@ -1169,6 +1169,28 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     }, 0);
   };
 
+  function XhrEventTarget() {
+    this._listeners = {};
+    this.onprogress = null; this.onload = null; this.onerror = null;
+    this.onabort = null; this.ontimeout = null; this.onloadend = null;
+  }
+  XhrEventTarget.prototype.addEventListener = function(type, fn) {
+    if (typeof fn !== 'function') return;
+    if (!this._listeners[type]) this._listeners[type] = [];
+    this._listeners[type].push(fn);
+  };
+  XhrEventTarget.prototype.removeEventListener = function(type, fn) {
+    if (!this._listeners[type]) return;
+    this._listeners[type] = this._listeners[type].filter(function(f) { return f !== fn; });
+  };
+  XhrEventTarget.prototype._emit = function(type, ev) {
+    var e = ev || { type: type };
+    var h = this['on' + type];
+    if (typeof h === 'function') h.call(this, e);
+    var ls = this._listeners[type];
+    if (ls) for (var i = 0; i < ls.length; i++) ls[i].call(this, e);
+  };
+
   function XMLHttpRequest() {
     this.readyState = 0;
     this.status = 0;
@@ -1178,6 +1200,8 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     this.response = '';
     this.responseURL = '';
     this.timeout = 0;
+    this.withCredentials = false;
+    this.upload = new XhrEventTarget();
     this.onreadystatechange = null;
     this.onload = null;
     this.onloadend = null;
@@ -1211,16 +1235,29 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     for (var i = 0; i < ls.length; i++) ls[i](e);
   };
   XMLHttpRequest.prototype.open = function(method, url) {
-    this._method = String(method || 'GET').toUpperCase();
-    this._url = String(url || '');
+    var m = String(method || 'GET').toUpperCase();
+    var u = String(url || '');
+    if (m === 'TRACE' || m === 'TRACK' || m === 'CONNECT') {
+      throw new Error('SecurityError: forbidden HTTP method ' + m);
+    }
+    if (!u || !/^https?:\/\//i.test(u)) {
+      throw new Error('SyntaxError: unsupported URL ' + u);
+    }
+    this._method = m;
+    this._url = u;
     this._reqHeaders = {};
     this._aborted = false;
     this.readyState = 1;
     this._emit('readystatechange');
   };
   XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
-    var key = String(k).toLowerCase();
-    this._reqHeaders[key] = this._reqHeaders[key] ? this._reqHeaders[key] + ', ' + String(v) : String(v);
+    var rawK = String(k);
+    var rawV = String(v);
+    if (!rawK || /[\r\n:\s]/.test(rawK) || /[\r\n]/.test(rawV)) {
+      throw new Error('SyntaxError: invalid header');
+    }
+    var key = rawK.toLowerCase();
+    this._reqHeaders[key] = this._reqHeaders[key] ? this._reqHeaders[key] + ', ' + rawV : rawV;
   };
   XMLHttpRequest.prototype.getResponseHeader = function(k) {
     var v = this._respHeaders[String(k).toLowerCase()];
@@ -1233,6 +1270,7 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     return lines.length ? lines.join('\r\n') + '\r\n' : '';
   };
   XMLHttpRequest.prototype.abort = function() {
+    if (this.readyState === 0 || this.readyState === 4) return;
     this._aborted = true;
     this.readyState = 0;
     this._emit('abort');
@@ -1266,8 +1304,23 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
         this._reqHeaders['content-type'] = 'text/plain;charset=UTF-8';
       }
     }
+    if (this._method === 'POST' && payload === '' && !this._reqHeaders['content-length']) {
+      this._reqHeaders['content-length'] = '0';
+    }
     var uploadTotal = typeof payload === 'string' ? utf8Encode(payload).byteLength : (payload && payload.byteLength ? payload.byteLength : 0);
+    var timeoutId = null;
+    if (this.timeout > 0) {
+      timeoutId = setTimeout(function() {
+        if (self._aborted || self.readyState === 4) return;
+        self._aborted = true;
+        self.readyState = 4;
+        self._emit('readystatechange');
+        self._emit('timeout');
+        self._emit('loadend');
+      }, this.timeout);
+    }
     g.__workletsHttpSend(this._method, this._url, JSON.stringify(this._reqHeaders), payload, function(res) {
+      if (timeoutId !== null) { clearTimeout(timeoutId); timeoutId = null; }
       if (self._aborted) return;
       if (uploadTotal > 0 && self.upload && typeof self.upload._emit === 'function') {
         self.upload._emit('progress', { type: 'progress', loaded: uploadTotal, total: uploadTotal, lengthComputable: true });
