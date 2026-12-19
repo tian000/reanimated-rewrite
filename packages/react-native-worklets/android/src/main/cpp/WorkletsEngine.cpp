@@ -515,6 +515,49 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
               return jsi::Value(static_cast<double>(posted ? handle : 0));
             }));
   };
+  if (runtimeId == kUiRuntimeId) {
+    // Direct native frame scheduler: posts straight to UiRuntimeHost::postFrame
+    // without recursing into `__nativeRequestAnimationFrame`, so ReJest's
+    // `mockAnimationTimer` advances the mock clock by +16ms exactly once per frame.
+    global.setProperty(
+        runtime, "__nativeRequestAnimationFrame",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "__nativeRequestAnimationFrame"), 1,
+            [weak, runtimeId, nextRafHandle, cancelledRafMu, cancelledRaf](
+                jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+              const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+              if (engine == nullptr || count < 1 || !args[0].isObject() ||
+                  !args[0].getObject(rt).isFunction(rt)) {
+                return jsi::Value(0);
+              }
+              auto callback = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+              const uint32_t handle = nextRafHandle->fetch_add(1, std::memory_order_acq_rel);
+              const bool posted = engine->postScheduled(
+                  runtimeId, TaskSlot::Frame,
+                  [weak, runtimeId, callback, handle, cancelledRafMu, cancelledRaf](
+                      jsi::Runtime& target) {
+                    {
+                      std::lock_guard<std::mutex> guard(*cancelledRafMu);
+                      if (cancelledRaf->erase(handle) > 0) {
+                        return;
+                      }
+                    }
+                    double frameTs = 0.0;
+                    if (const std::shared_ptr<WorkletsEngine> eng = weak.lock()) {
+                      if (RuntimeContext* ctx = eng->contextOf(runtimeId)) {
+                        frameTs = ctx->frameTimestampMs.load(std::memory_order_acquire);
+                      }
+                    }
+                    if (frameTs <= 0.0) {
+                      frameTs = android::nowMs();
+                    }
+                    const jsi::Value ts(frameTs);
+                    (void)callback->call(target, &ts, static_cast<size_t>(1));
+                    (void)target.drainMicrotasks();
+                  });
+              return jsi::Value(static_cast<double>(posted ? handle : 0));
+            }));
+  }
   installScheduler("requestAnimationFrame", TaskSlot::Frame);
   if (runtimeId == kUiRuntimeId) {
     installScheduler("requestAnimationFrameFinalizer", TaskSlot::FrameFinalizer);

@@ -126,9 +126,13 @@ extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_u
           *runtime, facebook::jsi::PropNameID::forAscii(*runtime, "_getAnimationTimestamp"), 0,
           [](facebook::jsi::Runtime&, const facebook::jsi::Value&, const facebook::jsi::Value*,
              size_t) { return facebook::jsi::Value(rnr::platform::nowMs()); }));
-  const facebook::jsi::Value raf = runtime->global().getProperty(*runtime, "requestAnimationFrame");
-  if (raf.isObject() && raf.getObject(*runtime).isFunction(*runtime)) {
-    runtime->global().setProperty(*runtime, "__nativeRequestAnimationFrame", raf);
+  const facebook::jsi::Value existingNativeRaf =
+      runtime->global().getProperty(*runtime, "__nativeRequestAnimationFrame");
+  if (!existingNativeRaf.isObject() || !existingNativeRaf.getObject(*runtime).isFunction(*runtime)) {
+    const facebook::jsi::Value raf = runtime->global().getProperty(*runtime, "requestAnimationFrame");
+    if (raf.isObject() && raf.getObject(*runtime).isFunction(*runtime)) {
+      runtime->global().setProperty(*runtime, "__nativeRequestAnimationFrame", raf);
+    }
   }
   runtime->global().setProperty(
       *runtime, "_updateProps",

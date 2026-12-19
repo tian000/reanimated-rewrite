@@ -28,7 +28,7 @@ import {
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
 import { findNodeHandle } from './platformFunctions/findNodeHandle';
 import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
-import { addFrameTask, removeFrameTask } from './internal/frameLoop';
+import { addFrameTask, pendingFrameTasks, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
 import { makeMutable } from './mutables';
@@ -159,7 +159,7 @@ function createStyleUpdater<Style extends StyleProps>(
     }
   };
 
-  const publish = (value: Style): void => {
+  const publish = (value: Style, notifyUi = true): void => {
     state.handle.initial.value = value;
     // The handle doubles as the live style object: `style.opacity` reads the
     // value produced by the last updater run, which is what host components and
@@ -175,16 +175,18 @@ function createStyleUpdater<Style extends StyleProps>(
     for (const key of nextKeys) {
       (state.handle as unknown as Record<string, unknown>)[key] = nextRecord[key];
     }
-    if (!IS_JEST && running !== null && nextKeys.size > 0) {
+    if (!IS_JEST && notifyUi && (running !== null || pendingFrameTasks() > 0) && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
         const descriptors = (
           state.handle.viewDescriptors as unknown as {
+            value?: Array<{ tag?: number }>;
             shareableViewDescriptors?: { value?: Array<{ tag?: number }> };
             sharableViewDescriptors?: { value?: Array<{ tag?: number }> };
           }
         );
         const list =
+          descriptors?.value ??
           descriptors?.shareableViewDescriptors?.value ??
           descriptors?.sharableViewDescriptors?.value;
         const tags: number[] = [];
@@ -196,10 +198,9 @@ function createStyleUpdater<Style extends StyleProps>(
             }
           }
         }
-        if (tags.length === 0) {
-          tags.push(-1);
+        if (tags.length > 0) {
+          worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
         }
-        worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
       }
     }
     for (const subscriber of Array.from(state.subscribers)) {
@@ -243,7 +244,7 @@ function createStyleUpdater<Style extends StyleProps>(
           monotonicNow(),
           (prevAnimation ?? null) as unknown as typeof animation
         );
-        publish(animation.current as Style);
+        publish(animation.current as Style, false);
       }
     } else {
       pendingStart = null;
