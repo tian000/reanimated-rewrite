@@ -37,6 +37,13 @@ function notifyUiSharedValueWrite(id: number): void {
   emitWrite(mutable);
 }
 
+let settlingAnimationDepth = 0;
+
+/** True while a finishing SharedValue animation is emitting its final settled frame. */
+export function isSettlingAnimation(): boolean {
+  return settlingAnimationDepth > 0;
+}
+
 /**
  * Stops any running animation on a mutable without invoking `writeCurrent`,
  * listeners, or cancellation callbacks (safe for unmount cleanup).
@@ -269,8 +276,17 @@ function driveAnimation<Value>(
       !Object.is(prevValue, mutable._value) ||
       (typeof mutable._value === 'object' && mutable._value !== null)
     ) {
-      notifyListeners(mutable);
-      emitWrite(mutable);
+      if (finished) {
+        settlingAnimationDepth += 1;
+      }
+      try {
+        notifyListeners(mutable);
+        emitWrite(mutable);
+      } finally {
+        if (finished) {
+          settlingAnimationDepth -= 1;
+        }
+      }
     }
     return !finished;
   });

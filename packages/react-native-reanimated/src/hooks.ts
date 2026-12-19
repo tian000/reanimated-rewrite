@@ -31,7 +31,7 @@ import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
 import { addFrameTask, pendingFrameTasks, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
-import { makeMutable, silentStopAnimation } from './mutables';
+import { isSettlingAnimation, makeMutable, silentStopAnimation } from './mutables';
 import { ReducedMotionManager } from './reducedMotion';
 import { makeViewDescriptorsSet } from './ViewDescriptorsSet';
 import { WorkletEventHandler } from './WorkletEventHandler';
@@ -176,7 +176,7 @@ function createStyleUpdater<Style extends StyleProps>(
       (state.handle as unknown as Record<string, unknown>)[key] = nextRecord[key];
     }
     let notifiedUi = false;
-    const isAnimating = running !== null || pendingFrameTasks() > 0;
+    const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
     if (!IS_JEST && notifyUi && isAnimating && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
