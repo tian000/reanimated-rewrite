@@ -1306,6 +1306,9 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     this._emit('readystatechange');
   };
   XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
+    if (this.readyState !== 1) {
+      throw new Error('InvalidStateError: setRequestHeader requires OPENED state');
+    }
     var rawK = String(k);
     var rawV = String(v);
     if (!rawK || /[\r\n:\s]/.test(rawK) || /[\r\n]/.test(rawV)) {
@@ -1337,6 +1340,9 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     this._emit('loadend');
   };
   XMLHttpRequest.prototype.send = function(body) {
+    if (this.readyState !== 1) {
+      throw new Error('InvalidStateError: send requires OPENED state');
+    }
     var self = this;
     var payload;
     if (body == null) {
@@ -1480,6 +1486,8 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
       xhr.send(req.body);
     });
   }
+
+  fetch.polyfill = true;
 
   function WebSocket(url, protocols) {
     this.url = String(url || '');
