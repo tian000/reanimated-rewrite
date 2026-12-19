@@ -925,18 +925,40 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
             }
             const std::string url = args[0].getString(rt).utf8(rt);
             const std::string protocols = args[1].isString() ? args[1].getString(rt).utf8(rt) : "";
-            auto callback = std::make_shared<jsi::Function>(args[2].getObject(rt).getFunction(rt));
+            uint64_t wsCbId = 0;
+            if (RuntimeContext* callerCtx = engine->contextOf(runtimeId)) {
+              wsCbId = callerCtx->nextAsyncCallbackId++;
+              callerCtx->asyncCallbacks[wsCbId] =
+                  std::make_shared<jsi::Function>(args[2].getObject(rt).getFunction(rt));
+            }
             const int32_t wsId = sNextWsId.fetch_add(1, std::memory_order_acq_rel);
             android::JavaBridge::shared().registerWsHandler(
-                wsId, [weak, runtimeId, callback](int32_t kind, int32_t code,
-                                                  const std::string& text,
-                                                  const std::vector<uint8_t>& binary) {
-                  const std::shared_ptr<WorkletsEngine> engine = weak.lock();
-                  if (engine == nullptr) {
+                wsId, [weak, runtimeId, wsCbId](int32_t kind, int32_t code,
+                                                const std::string& text,
+                                                const std::vector<uint8_t>& binary) {
+                  const std::shared_ptr<WorkletsEngine> eng = weak.lock();
+                  if (eng == nullptr || !eng->isRuntimeAlive(runtimeId)) {
                     return;
                   }
-                  (void)engine->postToRuntime(
-                      runtimeId, [callback, kind, code, text, binary](jsi::Runtime& target) {
+                  (void)eng->postToRuntime(
+                      runtimeId, [weak, runtimeId, wsCbId, kind, code, text,
+                                  binary](jsi::Runtime& target) {
+                        const std::shared_ptr<WorkletsEngine> live = weak.lock();
+                        if (live == nullptr) {
+                          return;
+                        }
+                        RuntimeContext* targetCtx = live->contextOf(runtimeId);
+                        if (targetCtx == nullptr || targetCtx->runtime != &target) {
+                          return;
+                        }
+                        auto it = targetCtx->asyncCallbacks.find(wsCbId);
+                        if (it == targetCtx->asyncCallbacks.end() || it->second == nullptr) {
+                          return;
+                        }
+                        std::shared_ptr<jsi::Function> callback = it->second;
+                        if (kind == 4) {
+                          targetCtx->asyncCallbacks.erase(it);
+                        }
                         jsi::Object ev(target);
                         ev.setProperty(target, "kind", jsi::Value(kind));
                         ev.setProperty(target, "code", jsi::Value(code));
@@ -1238,7 +1260,6 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     this.onerror = null;
     this.onabort = null;
     this.onprogress = null;
-    this.upload = { onprogress: null, addEventListener: function() {} };
     this._method = 'GET';
     this._url = '';
     this._reqHeaders = {};
