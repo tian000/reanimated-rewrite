@@ -179,10 +179,53 @@ public final class ReanimatedUiOperations {
       return false;
     }
     try {
-      WritableMap props = toMap(new JSONObject(propsJson));
+      JSONObject json = new JSONObject(propsJson);
+      WritableMap props = toMap(json);
       // A Fabric view keeps its committed props; the overlay's values are written on
       // top of them, which is what the settled-writeback rule of the core expects.
       uiManager.synchronouslyUpdateViewOnUIThread(viewTag, props);
+      // On Android Fabric, synchronouslyUpdateViewOnUIThread updates visual props
+      // immediately (opacity/alpha/transform/backgroundColor) but does not re-run
+      // View.layout() for width/height/left/top. Apply layout bounds directly on
+      // the main thread so synchronous prop reads observe the exact frame update.
+      if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+          && (json.has("width") || json.has("height") || json.has("left") || json.has("top")
+              || json.has("opacity"))) {
+        try {
+          android.view.View view = uiManager.resolveView(viewTag);
+          if (view != null) {
+            if (json.has("opacity") && !json.isNull("opacity")) {
+              view.setAlpha((float) json.getDouble("opacity"));
+            }
+            if (json.has("width") || json.has("height") || json.has("left") || json.has("top")) {
+              int left = view.getLeft();
+              int top = view.getTop();
+              int width = view.getWidth();
+              int height = view.getHeight();
+              if (json.has("left") && !json.isNull("left")) {
+                left = Math.round(
+                    com.facebook.react.uimanager.PixelUtil.toPixelFromDIP(json.getDouble("left")));
+              }
+              if (json.has("top") && !json.isNull("top")) {
+                top = Math.round(
+                    com.facebook.react.uimanager.PixelUtil.toPixelFromDIP(json.getDouble("top")));
+              }
+              if (json.has("width") && !json.isNull("width")) {
+                width = Math.round(
+                    com.facebook.react.uimanager.PixelUtil.toPixelFromDIP(json.getDouble("width")));
+              }
+              if (json.has("height") && !json.isNull("height")) {
+                height = Math.round(
+                    com.facebook.react.uimanager.PixelUtil.toPixelFromDIP(
+                        json.getDouble("height")));
+              }
+              view.layout(left, top, left + Math.max(0, width), top + Math.max(0, height));
+            }
+          }
+        } catch (RuntimeException ignored) {
+          // View may not be mounted yet or already detached.
+        }
+      }
       return true;
     } catch (JSONException error) {
       return false;
