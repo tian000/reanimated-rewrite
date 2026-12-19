@@ -556,6 +556,12 @@ jsi::Value dispatchScheduling(const EnginePtr& engine, RuntimeContext& context, 
   if (name == "scheduleOnRuntimeWithId" || name == "runOnRuntimeAsyncWithId") {
     const uint32_t targetId = static_cast<uint32_t>(numberArg(args, count, 0));
     if (!engine->isRuntimeAlive(targetId)) {
+      // A job currently running on an aborted runtime may schedule work on its
+      // own runtime; the work is dropped without throwing so the running job
+      // can finish cleanly.
+      if (targetId == context.runtimeId) {
+        return jsi::Value::undefined();
+      }
       throw jsi::JSError(
           runtime,
           "[Worklets] scheduleOnRuntimeWithId: no worklet runtime found for id " +
