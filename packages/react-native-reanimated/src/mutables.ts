@@ -253,6 +253,7 @@ function driveAnimation<Value>(
       animation.onStart(animation, mutable._value, timestamp, startPending.previous);
       startPending = undefined;
     }
+    const prevValue = mutable._value;
     const finished = animation.onFrame(animation, timestamp);
     mutable._value = animation.current as Value;
     syncWriteToNative(mutable);
@@ -262,8 +263,10 @@ function driveAnimation<Value>(
       animation.finished = true;
       animation.callback?.(true, animation.current as never);
     }
-    notifyListeners(mutable);
-    emitWrite(mutable);
+    if (finished || !Object.is(prevValue, mutable._value)) {
+      notifyListeners(mutable);
+      emitWrite(mutable);
+    }
     return !finished;
   });
   mutableFrameTasks.set(mutable, taskId);

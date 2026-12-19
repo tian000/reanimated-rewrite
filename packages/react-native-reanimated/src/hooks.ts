@@ -222,7 +222,7 @@ function createStyleUpdater<Style extends StyleProps>(
       publish(nextStyle);
       return;
     }
-    const prevAnimation = running;
+    const prevAnimation = pendingStart !== null && pendingStart.animation === running ? null : running;
     const animation = withStyleAnimation(nextStyle);
     running = animation;
     const hasNativeUi =
