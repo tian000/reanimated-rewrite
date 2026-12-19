@@ -126,8 +126,8 @@ function handleEchoHttp(req, res) {
         headers: req.headers,
         body: buf.toString('utf8'),
         byteLength: buf.length,
-        bytes: Array.from(buf),
-        base64: buf.toString('base64'),
+        bytes: buf.length <= 4096 ? Array.from(buf) : [],
+        base64: buf.length <= 4096 ? buf.toString('base64') : '',
       });
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
