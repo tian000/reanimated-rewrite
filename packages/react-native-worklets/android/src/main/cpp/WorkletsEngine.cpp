@@ -1399,6 +1399,12 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::resolveReference(RuntimeCont
   }
   jsi::Runtime& runtime = *context.runtime;
   const jsi::Object object = value.getObject(runtime);
+  const jsi::Value wSlot = object.getProperty(runtime, "__reanimatedWorkletSlot");
+  const jsi::Value wGen = object.getProperty(runtime, "__reanimatedWorkletGen");
+  if (wSlot.isNumber() && wGen.isNumber()) {
+    return lookupSerializable(static_cast<uint32_t>(wSlot.getNumber()),
+                              static_cast<uint32_t>(wGen.getNumber()));
+  }
   const SerializableRefHostObject* reference = nullptr;
   if (object.isHostObject(runtime)) {
     const std::shared_ptr<jsi::HostObject> host = object.getHostObject(runtime);
@@ -1448,6 +1454,15 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForRemotePlaceho
 std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForFunction(
     RuntimeContext& context, const jsi::Function& function, const std::string& name) {
   jsi::Runtime& runtime = *context.runtime;
+  const jsi::Value wSlot = function.getProperty(runtime, "__reanimatedWorkletSlot");
+  const jsi::Value wGen = function.getProperty(runtime, "__reanimatedWorkletGen");
+  if (wSlot.isNumber() && wGen.isNumber()) {
+    std::shared_ptr<NativeSerializable> existing = lookupSerializable(
+        static_cast<uint32_t>(wSlot.getNumber()), static_cast<uint32_t>(wGen.getNumber()));
+    if (existing != nullptr) {
+      return existing;
+    }
+  }
   // A materialized Remote Function crossing a second runtime boundary keeps its
   // original remoteId and ownerRuntimeId so it never wraps a UI/Worker guard.
   const jsi::Value isRemote = function.getProperty(runtime, "__remoteFunction");
@@ -1737,7 +1752,7 @@ jsi::Value WorkletsEngine::materializeWorkletFunction(
   };
   serializables_.retainRef(slot, generation);
   auto pin = std::make_shared<WorkletPin>(weak, slot, generation);
-  return jsi::Value(jsi::Function::createFromHostFunction(
+  jsi::Function fn = jsi::Function::createFromHostFunction(
       runtime, jsi::PropNameID::forAscii(runtime, "worklet"), 0,
       [weak, slot, generation, runtimeId, pin](jsi::Runtime& rt, const jsi::Value&,
                                                const jsi::Value* args, size_t count) {
@@ -1756,7 +1771,10 @@ jsi::Value WorkletsEngine::materializeWorkletFunction(
           throw jsi::JSError(rt, "this worklet was released");
         }
         return engine->invokeWorklet(*context, *payload, args, count);
-      }));
+      });
+  fn.setProperty(runtime, "__reanimatedWorkletSlot", jsi::Value(static_cast<double>(slot)));
+  fn.setProperty(runtime, "__reanimatedWorkletGen", jsi::Value(static_cast<double>(generation)));
+  return jsi::Value(std::move(fn));
 }
 
 jsi::Function WorkletsEngine::compiledWorklet(RuntimeContext& context,
