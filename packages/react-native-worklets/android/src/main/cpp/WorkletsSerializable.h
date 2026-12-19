@@ -53,9 +53,10 @@ enum class SerializableKind : uint8_t {
   HostObject = 8,      // a cross-runtime jsi::HostObject (e.g. Nitro BoxedHybridObject)
   HostFunction = 9,    // a cross-runtime jsi::HostFunction
   ArrayBufferView = 10, // TypedArray subrange or DataView with full backing buffer + byteOffset + length
+  TurboModuleLike = 11, // own props Frame + prototype jsi::HostObject
 };
 
-inline constexpr uint8_t kSerializableKindCount = 11;
+inline constexpr uint8_t kSerializableKindCount = 12;
 
 [[nodiscard]] const char* serializableKindName(SerializableKind kind) noexcept;
 

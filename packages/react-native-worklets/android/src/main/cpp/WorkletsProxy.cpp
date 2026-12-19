@@ -261,9 +261,14 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
   if (name == "createSerializableBigInt") {
     return referenceOf(engine, context, engine->serializableForBigInt(context, argAt(runtime, args, count, 0)));
   }
+  if (name == "createSerializableTurboModuleLike") {
+    return referenceOf(
+        engine, context,
+        engine->mintTurboModuleLike(context, argAt(runtime, args, count, 0),
+                                    argAt(runtime, args, count, 1)));
+  }
   if (name == "createSerializableObject" || name == "createSerializableArray" ||
-      name == "createSerializableArrayBuffer" || name == "createSerializableTurboModuleLike" ||
-      name == "createSerializableLEGACY") {
+      name == "createSerializableArrayBuffer" || name == "createSerializableLEGACY") {
     return encodeAsReference(engine, context, argAt(runtime, args, count, 0));
   }
   if (name == "createSerializableMap") {

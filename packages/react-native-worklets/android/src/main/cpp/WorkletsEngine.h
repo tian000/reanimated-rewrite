@@ -175,6 +175,9 @@ class WorkletsEngine final : public CodecHost,
                                                           std::vector<uint8_t> bufferBytes,
                                                           size_t byteOffset,
                                                           size_t length);
+  std::shared_ptr<NativeSerializable> mintTurboModuleLike(RuntimeContext& context,
+                                                          const facebook::jsi::Value& props,
+                                                          const facebook::jsi::Value& proto);
   bool scheduleOnRNDirect(RuntimeContext& caller,
                           const facebook::jsi::Value& callee,
                           const facebook::jsi::Value* args,
@@ -330,6 +333,8 @@ class WorkletsEngine final : public CodecHost,
   facebook::jsi::Value materializeHostFunction(RuntimeContext& context,
                                                const std::shared_ptr<NativeSerializable>& serializable);
   facebook::jsi::Value materializeArrayBufferView(RuntimeContext& context,
+                                                  const std::shared_ptr<NativeSerializable>& serializable);
+  facebook::jsi::Value materializeTurboModuleLike(RuntimeContext& context,
                                                   const std::shared_ptr<NativeSerializable>& serializable);
   facebook::jsi::Value materializeCustom(RuntimeContext& context,
                                          const std::shared_ptr<NativeSerializable>& serializable);

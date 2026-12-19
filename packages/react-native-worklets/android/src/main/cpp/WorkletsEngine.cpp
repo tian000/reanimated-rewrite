@@ -332,6 +332,17 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
   auto cancelledRafMu = std::make_shared<std::mutex>();
   auto cancelledRaf = std::make_shared<std::unordered_set<uint32_t>>();
 
+  // Shared frame timestamp + Worker rAF batching: every rAF callback running
+  // in the same frame iteration receives the exact same timestamp, and Worker
+  // rAF callbacks registered in the same turn execute in strict FIFO order.
+  auto currentFrameTs = std::make_shared<std::atomic<double>>(0.0);
+  struct WorkerRafBatch {
+    std::mutex mu;
+    std::vector<std::function<void(jsi::Runtime&, double)>> pending;
+    bool armed{false};
+  };
+  auto workerRaf = std::make_shared<WorkerRafBatch>();
+
   auto frameNotifyArmed = std::make_shared<std::atomic<bool>>(false);
   if (runtimeId == kUiRuntimeId) {
     // Expose `__nativeRequestAnimationFrame` on the UI runtime so ReJest's
@@ -341,8 +352,8 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
         runtime, "__nativeRequestAnimationFrame",
         jsi::Function::createFromHostFunction(
             runtime, jsi::PropNameID::forAscii(runtime, "__nativeRequestAnimationFrame"), 1,
-            [weak, runtimeId](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args,
-                              size_t count) {
+            [weak, runtimeId, currentFrameTs](jsi::Runtime& rt, const jsi::Value&,
+                                              const jsi::Value* args, size_t count) {
               const std::shared_ptr<WorkletsEngine> engine = weak.lock();
               if (engine == nullptr || count < 1 || !args[0].isObject() ||
                   !args[0].getObject(rt).isFunction(rt)) {
@@ -351,8 +362,10 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
               auto cb = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
               (void)engine->postScheduled(
                   runtimeId, TaskSlot::Frame,
-                  [cb](jsi::Runtime& target) {
-                    const jsi::Value ts(android::nowMs());
+                  [cb, currentFrameTs](jsi::Runtime& target) {
+                    const double now = android::nowMs();
+                    currentFrameTs->store(now, std::memory_order_release);
+                    const jsi::Value ts(now);
                     (void)cb->call(target, &ts, static_cast<size_t>(1));
                     (void)target.drainMicrotasks();
                   });
@@ -361,13 +374,14 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
   }
 
   const auto installScheduler = [&runtime, &global, weak, runtimeId, nextRafHandle,
-                                 cancelledRafMu, cancelledRaf, frameNotifyArmed](
-                                    const char* name, TaskSlot slot) {
+                                 cancelledRafMu, cancelledRaf, frameNotifyArmed, currentFrameTs,
+                                 workerRaf](const char* name, TaskSlot slot) {
     global.setProperty(
         runtime, name,
         jsi::Function::createFromHostFunction(
             runtime, jsi::PropNameID::forAscii(runtime, name), 1,
-            [weak, runtimeId, slot, nextRafHandle, cancelledRafMu, cancelledRaf, frameNotifyArmed](
+            [weak, runtimeId, slot, nextRafHandle, cancelledRafMu, cancelledRaf, frameNotifyArmed,
+             currentFrameTs, workerRaf](
                 jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
               const std::shared_ptr<WorkletsEngine> engine = weak.lock();
               if (engine == nullptr || count < 1 || !args[0].isObject() ||
@@ -378,6 +392,54 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                   std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
               const uint32_t handle = nextRafHandle->fetch_add(1, std::memory_order_acq_rel);
               const bool isFrame = (slot == TaskSlot::Frame);
+              if (isFrame && runtimeId != kUiRuntimeId) {
+                bool shouldStart = false;
+                {
+                  std::lock_guard<std::mutex> guard(workerRaf->mu);
+                  workerRaf->pending.push_back(
+                      [callback, handle, cancelledRafMu, cancelledRaf](jsi::Runtime& target,
+                                                                       double frameTs) {
+                        {
+                          std::lock_guard<std::mutex> cguard(*cancelledRafMu);
+                          if (cancelledRaf->erase(handle) > 0) {
+                            return;
+                          }
+                        }
+                        const jsi::Value ts(frameTs);
+                        (void)callback->call(target, &ts, static_cast<size_t>(1));
+                        (void)target.drainMicrotasks();
+                      });
+                  if (!workerRaf->armed) {
+                    workerRaf->armed = true;
+                    shouldStart = true;
+                  }
+                }
+                if (shouldStart) {
+                  std::thread([weak, runtimeId, workerRaf]() {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                    const std::shared_ptr<WorkletsEngine> eng = weak.lock();
+                    if (eng == nullptr || !eng->isRuntimeAlive(runtimeId)) {
+                      std::lock_guard<std::mutex> guard(workerRaf->mu);
+                      workerRaf->pending.clear();
+                      workerRaf->armed = false;
+                      return;
+                    }
+                    (void)eng->postToRuntime(runtimeId, [workerRaf](jsi::Runtime& target) {
+                      std::vector<std::function<void(jsi::Runtime&, double)>> batch;
+                      {
+                        std::lock_guard<std::mutex> guard(workerRaf->mu);
+                        batch.swap(workerRaf->pending);
+                        workerRaf->armed = false;
+                      }
+                      const double frameTs = android::nowMs();
+                      for (auto& fn : batch) {
+                        fn(target, frameTs);
+                      }
+                    });
+                  }).detach();
+                }
+                return jsi::Value(static_cast<double>(handle));
+              }
               const bool isUiFrameSlot =
                   (runtimeId == kUiRuntimeId) &&
                   (slot == TaskSlot::Frame || slot == TaskSlot::FrameFinalizer);
@@ -387,9 +449,13 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                 if (nativeRaf.isObject() && nativeRaf.getObject(rt).isFunction(rt)) {
                   jsi::Function noop = jsi::Function::createFromHostFunction(
                       rt, jsi::PropNameID::forAscii(rt, "_frameTick"), 1,
-                      [frameNotifyArmed](jsi::Runtime&, const jsi::Value&, const jsi::Value*,
-                                         size_t) {
+                      [frameNotifyArmed, currentFrameTs](jsi::Runtime&, const jsi::Value&,
+                                                         const jsi::Value* tickArgs,
+                                                         size_t tickCount) {
                         frameNotifyArmed->store(false, std::memory_order_release);
+                        if (tickCount >= 1 && tickArgs[0].isNumber()) {
+                          currentFrameTs->store(tickArgs[0].getNumber(), std::memory_order_release);
+                        }
                         return jsi::Value::undefined();
                       });
                   (void)nativeRaf.getObject(rt).getFunction(rt).call(rt, std::move(noop));
@@ -400,7 +466,7 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
               const bool posted = engine->postScheduled(
                   runtimeId, slot,
                   [callback, handle, isFrame, cancelledRafMu, cancelledRaf, frameNotifyArmed,
-                   isUiFrameSlot](jsi::Runtime& target) {
+                   isUiFrameSlot, currentFrameTs](jsi::Runtime& target) {
                     if (isUiFrameSlot) {
                       frameNotifyArmed->store(false, std::memory_order_release);
                     }
@@ -411,7 +477,12 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                           return;
                         }
                       }
-                      const jsi::Value ts(android::nowMs());
+                      double frameTs = currentFrameTs->load(std::memory_order_acquire);
+                      if (frameTs <= 0.0) {
+                        frameTs = android::nowMs();
+                        currentFrameTs->store(frameTs, std::memory_order_release);
+                      }
+                      const jsi::Value ts(frameTs);
                       (void)callback->call(target, &ts, static_cast<size_t>(1));
                       (void)target.drainMicrotasks();
                       return;
@@ -1398,6 +1469,28 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintArrayBufferView(
   return payload;
 }
 
+std::shared_ptr<NativeSerializable> WorkletsEngine::mintTurboModuleLike(
+    RuntimeContext& context, const jsi::Value& props, const jsi::Value& proto) {
+  jsi::Runtime& runtime = *context.runtime;
+  std::vector<std::pair<uint32_t, uint32_t>> childRefs;
+  std::shared_ptr<const reanimated_core::Frame> frame = codec_.encode(context, props, &childRefs);
+  if (frame == nullptr) {
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::TurboModuleLike);
+  if (payload == nullptr) {
+    return nullptr;
+  }
+  payload->setPayload(std::move(frame));
+  if (proto.isObject() && proto.getObject(runtime).isHostObject(runtime)) {
+    payload->setHostObject(proto.getObject(runtime).getHostObject(runtime));
+  }
+  if (!childRefs.empty()) {
+    payload->adoptChildRefs(weak_from_this(), &serializables_, std::move(childRefs));
+  }
+  return payload;
+}
+
 bool WorkletsEngine::scheduleOnRNDirect(RuntimeContext& caller,
                                         const jsi::Value& callee,
                                         const jsi::Value* args,
@@ -1478,6 +1571,8 @@ jsi::Value WorkletsEngine::materializeSerializable(
       return materializeHostFunction(context, serializable);
     case SerializableKind::ArrayBufferView:
       return materializeArrayBufferView(context, serializable);
+    case SerializableKind::TurboModuleLike:
+      return materializeTurboModuleLike(context, serializable);
   }
   RW_UNREACHABLE();
 }
@@ -1787,6 +1882,30 @@ jsi::Value WorkletsEngine::materializeArrayBufferView(
   };
   return viewCtor.getObject(runtime).getFunction(runtime).callAsConstructor(
       runtime, static_cast<const jsi::Value*>(ctorArgs), static_cast<size_t>(3));
+}
+
+jsi::Value WorkletsEngine::materializeTurboModuleLike(
+    RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
+  jsi::Runtime& runtime = *context.runtime;
+  jsi::Value protoVal = serializable->hostObject() != nullptr
+                            ? jsi::Value(jsi::Object::createFromHostObject(
+                                  runtime, serializable->hostObject()))
+                            : jsi::Value::null();
+  const jsi::Object objCtor = runtime.global().getPropertyAsObject(runtime, "Object");
+  const jsi::Function createFn = objCtor.getPropertyAsFunction(runtime, "create");
+  jsi::Value targetVal = createFn.call(runtime, protoVal);
+  if (!targetVal.isObject()) {
+    return jsi::Value::undefined();
+  }
+  if (serializable->payload() != nullptr) {
+    bool decoded = false;
+    jsi::Value propsVal = codec_.decode(context, *serializable->payload(), decoded);
+    if (decoded && propsVal.isObject()) {
+      const jsi::Function assignFn = objCtor.getPropertyAsFunction(runtime, "assign");
+      (void)assignFn.call(runtime, targetVal, propsVal);
+    }
+  }
+  return targetVal;
 }
 
 jsi::Value WorkletsEngine::materializeBigInt(
@@ -2363,6 +2482,7 @@ jsi::Value WorkletsEngine::callSerializable(
     case SerializableKind::OpaqueObject:
     case SerializableKind::HostObject:
     case SerializableKind::ArrayBufferView:
+    case SerializableKind::TurboModuleLike:
       break;
   }
   // A non-callable payload is a caller bug: report it instead of silently doing

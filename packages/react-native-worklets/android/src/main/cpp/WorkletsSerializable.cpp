@@ -28,6 +28,8 @@ const char* serializableKindName(SerializableKind kind) noexcept {
       return "HostFunction";
     case SerializableKind::ArrayBufferView:
       return "ArrayBufferView";
+    case SerializableKind::TurboModuleLike:
+      return "TurboModuleLike";
   }
   RW_UNREACHABLE();
 }
