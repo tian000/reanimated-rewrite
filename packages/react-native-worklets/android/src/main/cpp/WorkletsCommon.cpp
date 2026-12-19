@@ -109,7 +109,7 @@ void JavaBridge::initialize(JavaVM* vm, jclass moduleClass) {
       wsConnect_ = environment->GetStaticMethodID(
           httpClass_, "wsConnect", "(ILjava/lang/String;Ljava/lang/String;)V");
       wsSendText_ = environment->GetStaticMethodID(
-          httpClass_, "wsSendText", "(ILjava/lang/String;)Z");
+          httpClass_, "wsSendText", "(I[B)Z");
       wsSendBinary_ = environment->GetStaticMethodID(
           httpClass_, "wsSendBinary", "(I[B)Z");
       wsClose_ = environment->GetStaticMethodID(
@@ -358,15 +358,19 @@ bool JavaBridge::wsSendText(int32_t id, const std::string& text) {
   if (environment == nullptr) {
     return false;
   }
-  jstring jText = environment->NewStringUTF(text.c_str());
+  jbyteArray jBytes = environment->NewByteArray(static_cast<jsize>(text.size()));
+  if (!text.empty()) {
+    environment->SetByteArrayRegion(jBytes, 0, static_cast<jsize>(text.size()),
+                                    reinterpret_cast<const jbyte*>(text.data()));
+  }
   const jboolean ok =
-      environment->CallStaticBooleanMethod(httpClass_, wsSendText_, static_cast<jint>(id), jText);
+      environment->CallStaticBooleanMethod(httpClass_, wsSendText_, static_cast<jint>(id), jBytes);
   if (environment->ExceptionCheck()) {
     environment->ExceptionClear();
-    environment->DeleteLocalRef(jText);
+    environment->DeleteLocalRef(jBytes);
     return false;
   }
-  environment->DeleteLocalRef(jText);
+  environment->DeleteLocalRef(jBytes);
   return ok == JNI_TRUE;
 }
 

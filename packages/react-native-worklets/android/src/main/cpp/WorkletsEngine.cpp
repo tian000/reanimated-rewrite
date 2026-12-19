@@ -916,7 +916,13 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
                         jsi::Object ev(target);
                         ev.setProperty(target, "kind", jsi::Value(kind));
                         ev.setProperty(target, "code", jsi::Value(code));
-                        ev.setProperty(target, "text", jsi::String::createFromUtf8(target, text));
+                        if (kind == 1) {
+                          ev.setProperty(
+                              target, "text",
+                              jsi::String::createFromUtf8(target, binary.data(), binary.size()));
+                        } else {
+                          ev.setProperty(target, "text", jsi::String::createFromUtf8(target, text));
+                        }
                         if (kind == 2) {
                           const jsi::Function abCtor =
                               target.global().getPropertyAsFunction(target, "ArrayBuffer");
@@ -1298,6 +1304,8 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
       payload = out;
     } else if (body instanceof Blob) {
       payload = body._bytes;
+    } else if (ArrayBuffer.isView(body)) {
+      payload = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
     } else {
       payload = body;
       if (typeof payload === 'string' && payload.length > 0 && !this._reqHeaders['content-type']) {

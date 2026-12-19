@@ -58,7 +58,11 @@ public final class WorkletsHttp {
 
                 @Override
                 public void onMessage(WebSocket webSocket, String text) {
-                  nativeOnWsEvent(id, 1, 0, text != null ? text : "", null);
+                  byte[] utf8 =
+                      text != null
+                          ? text.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+                          : new byte[0];
+                  nativeOnWsEvent(id, 1, 0, "", utf8);
                 }
 
                 @Override
@@ -93,9 +97,11 @@ public final class WorkletsHttp {
     }
   }
 
-  public static boolean wsSendText(int id, String text) {
+  public static boolean wsSendText(int id, byte[] utf8) {
     WebSocket ws = WS_MAP.get(id);
-    return ws != null && ws.send(text != null ? text : "");
+    String text =
+        utf8 != null ? new String(utf8, java.nio.charset.StandardCharsets.UTF_8) : "";
+    return ws != null && ws.send(text);
   }
 
   public static boolean wsSendBinary(int id, byte[] data) {
@@ -145,6 +151,10 @@ public final class WorkletsHttp {
           out.write(body);
           out.flush();
         }
+      } else if ("POST".equalsIgnoreCase(conn.getRequestMethod())
+          || "PUT".equalsIgnoreCase(conn.getRequestMethod())) {
+        conn.setDoOutput(true);
+        conn.setFixedLengthStreamingMode(0);
       }
 
       int status = conn.getResponseCode();
