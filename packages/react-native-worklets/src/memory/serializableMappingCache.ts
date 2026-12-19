@@ -143,6 +143,14 @@ export function getSerializableMapping(
   return derefMarker(entry);
 }
 
+let createSerializableHook: ((value: unknown) => SerializableRef<unknown>) | undefined;
+
+export function registerCreateSerializableHook(
+  fn: (value: unknown) => SerializableRef<unknown>
+): void {
+  createSerializableHook = fn;
+}
+
 /** Records the serializable of a value. */
 export function setSerializableMapping(
   value: object,
@@ -150,6 +158,19 @@ export function setSerializableMapping(
 ): void {
   if (mapping === undefined) {
     serializableMappingEntries.set(value, serializableMappingFlag);
+    return;
+  }
+  if (
+    typeof mapping === 'object' &&
+    mapping !== null &&
+    isSerializableEntry(mapping)
+  ) {
+    serializableMappingEntries.set(value, mapping);
+    return;
+  }
+  if (createSerializableHook !== undefined) {
+    const ref = createSerializableHook(mapping);
+    serializableMappingEntries.set(value, ref);
     return;
   }
   serializableMappingEntries.set(value, mapping as unknown as object);
@@ -160,8 +181,11 @@ export function hasSerializableMapping(value: object): boolean {
   return serializableMappingEntries.get(value) !== undefined;
 }
 
-/** Forgets the serializable of a value. */
+/** Forgets the serializable of a value (preserving a SerializableRef's self-mapping). */
 export function removeSerializableMapping(value: object): void {
+  if (isSerializableEntry(value)) {
+    return;
+  }
   serializableMappingEntries.delete(value);
 }
 

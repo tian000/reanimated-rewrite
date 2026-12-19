@@ -328,14 +328,42 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
   auto cancelledRafMu = std::make_shared<std::mutex>();
   auto cancelledRaf = std::make_shared<std::unordered_set<uint32_t>>();
 
+  auto frameNotifyArmed = std::make_shared<std::atomic<bool>>(false);
+  if (runtimeId == kUiRuntimeId) {
+    // Expose `__nativeRequestAnimationFrame` on the UI runtime so ReJest's
+    // `countNativeFrameRequests` and `mockAnimationTimer` can observe native
+    // Choreographer frame requests (coalesced to one per frame).
+    global.setProperty(
+        runtime, "__nativeRequestAnimationFrame",
+        jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "__nativeRequestAnimationFrame"), 1,
+            [weak, runtimeId](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args,
+                              size_t count) {
+              const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+              if (engine == nullptr || count < 1 || !args[0].isObject() ||
+                  !args[0].getObject(rt).isFunction(rt)) {
+                return jsi::Value::undefined();
+              }
+              auto cb = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+              (void)engine->postScheduled(
+                  runtimeId, TaskSlot::Frame,
+                  [cb](jsi::Runtime& target) {
+                    const jsi::Value ts(android::nowMs());
+                    (void)cb->call(target, &ts, static_cast<size_t>(1));
+                    (void)target.drainMicrotasks();
+                  });
+              return jsi::Value::undefined();
+            }));
+  }
+
   const auto installScheduler = [&runtime, &global, weak, runtimeId, nextRafHandle,
-                                 cancelledRafMu, cancelledRaf](const char* name,
-                                                               TaskSlot slot) {
+                                 cancelledRafMu, cancelledRaf, frameNotifyArmed](
+                                    const char* name, TaskSlot slot) {
     global.setProperty(
         runtime, name,
         jsi::Function::createFromHostFunction(
             runtime, jsi::PropNameID::forAscii(runtime, name), 1,
-            [weak, runtimeId, slot, nextRafHandle, cancelledRafMu, cancelledRaf](
+            [weak, runtimeId, slot, nextRafHandle, cancelledRafMu, cancelledRaf, frameNotifyArmed](
                 jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
               const std::shared_ptr<WorkletsEngine> engine = weak.lock();
               if (engine == nullptr || count < 1 || !args[0].isObject() ||
@@ -346,9 +374,32 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                   std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
               const uint32_t handle = nextRafHandle->fetch_add(1, std::memory_order_acq_rel);
               const bool isFrame = (slot == TaskSlot::Frame);
+              const bool isUiFrameSlot =
+                  (runtimeId == kUiRuntimeId) &&
+                  (slot == TaskSlot::Frame || slot == TaskSlot::FrameFinalizer);
+              if (isUiFrameSlot && !frameNotifyArmed->exchange(true, std::memory_order_acq_rel)) {
+                const jsi::Value nativeRaf =
+                    rt.global().getProperty(rt, "__nativeRequestAnimationFrame");
+                if (nativeRaf.isObject() && nativeRaf.getObject(rt).isFunction(rt)) {
+                  jsi::Function noop = jsi::Function::createFromHostFunction(
+                      rt, jsi::PropNameID::forAscii(rt, "_frameTick"), 1,
+                      [frameNotifyArmed](jsi::Runtime&, const jsi::Value&, const jsi::Value*,
+                                         size_t) {
+                        frameNotifyArmed->store(false, std::memory_order_release);
+                        return jsi::Value::undefined();
+                      });
+                  (void)nativeRaf.getObject(rt).getFunction(rt).call(rt, std::move(noop));
+                } else {
+                  frameNotifyArmed->store(false, std::memory_order_release);
+                }
+              }
               const bool posted = engine->postScheduled(
                   runtimeId, slot,
-                  [callback, handle, isFrame, cancelledRafMu, cancelledRaf](jsi::Runtime& target) {
+                  [callback, handle, isFrame, cancelledRafMu, cancelledRaf, frameNotifyArmed,
+                   isUiFrameSlot](jsi::Runtime& target) {
+                    if (isUiFrameSlot) {
+                      frameNotifyArmed->store(false, std::memory_order_release);
+                    }
                     if (isFrame) {
                       {
                         std::lock_guard<std::mutex> guard(*cancelledRafMu);
@@ -1836,14 +1887,30 @@ jsi::Value WorkletsEngine::callSerializable(
       dispatchRemoteCall(callee->remoteRuntimeId(), callee->remoteId(), argumentsFrame);
       return jsi::Value::undefined();
     }
+    case SerializableKind::HostFunction: {
+      if (!callee->hostFunction()) {
+        throw jsi::JSError(runtime, "the host function is no longer callable");
+      }
+      return callee->hostFunction()(
+          runtime, jsi::Value::undefined(),
+          static_cast<const jsi::Value*>(values.data()), values.size());
+    }
+    case SerializableKind::Custom: {
+      const jsi::Value unpacked = materializeCustom(context, callee);
+      if (unpacked.isObject() && unpacked.getObject(runtime).isFunction(runtime)) {
+        return values.empty()
+                   ? unpacked.getObject(runtime).getFunction(runtime).call(runtime)
+                   : unpacked.getObject(runtime).getFunction(runtime).call(
+                         runtime, static_cast<const jsi::Value*>(values.data()), values.size());
+      }
+      break;
+    }
     case SerializableKind::Value:
     case SerializableKind::Shareable:
     case SerializableKind::Synchronizable:
-    case SerializableKind::Custom:
     case SerializableKind::BigInt:
     case SerializableKind::OpaqueObject:
     case SerializableKind::HostObject:
-    case SerializableKind::HostFunction:
     case SerializableKind::ArrayBufferView:
       break;
   }
@@ -2138,9 +2205,15 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
             RnJob{RnJobKind::CallCallee, hostFn, std::move(argsFrame), 0, nullptr});
       }
     }
+    std::string fnName;
+    const jsi::Value nameVal = function.getProperty(runtime, "name");
+    if (nameVal.isString()) {
+      fnName = nameVal.getString(runtime).utf8(runtime);
+    }
     throw jsi::JSError(
         runtime,
-        "[Worklets] Locally defined function passed to scheduleOnRN cannot be called from a Worklet Runtime.");
+        "[Worklets] Locally defined function " + (fnName.empty() ? std::string() : fnName + " ") +
+            "passed to scheduleOnRN cannot be called from a Worklet Runtime.");
   }
   // A plain function of the RN runtime: register it, then schedule the call.
   const std::shared_ptr<NativeSerializable> minted =
@@ -2331,7 +2404,13 @@ void WorkletsEngine::dispatchRemoteCall(uint32_t ownerRuntimeId,
 bool WorkletsEngine::scheduleOnRuntime(RuntimeContext& caller,
                                        uint32_t runtimeId,
                                        const jsi::Value& worklet) {
-  const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
+  std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
+  if (payload == nullptr && worklet.isObject()) {
+    const jsi::Object obj = worklet.getObject(*caller.runtime);
+    if (obj.hasProperty(*caller.runtime, "__workletHash")) {
+      payload = mintWorklet(caller, obj, false);
+    }
+  }
   if (payload == nullptr) {
     refusals_.fetch_add(1, std::memory_order_acq_rel);
     return false;

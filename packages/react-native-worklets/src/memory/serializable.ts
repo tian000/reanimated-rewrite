@@ -42,6 +42,7 @@ import {
   derefMarker,
   isSerializableEntry,
   isWeakRefEntry,
+  registerCreateSerializableHook,
   remoteFunctionBearingFlag,
   rememberMarkerClone,
   serializableMappingEntries,
@@ -121,6 +122,8 @@ export function createSerializable<TValue>(
 ): SerializableRef<TValue> {
   return clone(value, shouldPersistRemote, depth).ref as SerializableRef<TValue>;
 }
+
+registerCreateSerializableHook((value) => createSerializable(value, false));
 
 /** Serializes an array. */
 export function createSerializableArray<TValue extends unknown[]>(

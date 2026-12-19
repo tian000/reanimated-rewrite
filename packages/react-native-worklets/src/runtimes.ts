@@ -128,28 +128,6 @@ export function scheduleOnRuntime<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
   ...args: Args
 ): void {
-  'worklet';
-  const g = globalThis as unknown as {
-    _WORKLET?: boolean;
-    __workletsModuleProxy?: {
-      scheduleOnRuntimeWithId?: (id: number, fn: unknown, stack?: string) => void;
-    };
-  };
-  if (g._WORKLET === true) {
-    const runtimeId = (workletRuntime as { runtimeId?: number })?.runtimeId;
-    if (
-      typeof runtimeId === 'number' &&
-      g.__workletsModuleProxy !== undefined &&
-      typeof g.__workletsModuleProxy.scheduleOnRuntimeWithId === 'function'
-    ) {
-      const invoke = (): ReturnValue => {
-        'worklet';
-        return worklet(...args);
-      };
-      g.__workletsModuleProxy.scheduleOnRuntimeWithId(runtimeId, invoke);
-    }
-    return;
-  }
   const onRuntime = (): ReturnValue => {
     'worklet';
     return worklet(...args);
@@ -167,26 +145,6 @@ export function scheduleOnRuntimeWithId<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
   ...args: Args
 ): void {
-  'worklet';
-  const g = globalThis as unknown as {
-    _WORKLET?: boolean;
-    __workletsModuleProxy?: {
-      scheduleOnRuntimeWithId?: (id: number, fn: unknown, stack?: string) => void;
-    };
-  };
-  if (g._WORKLET === true) {
-    if (
-      g.__workletsModuleProxy !== undefined &&
-      typeof g.__workletsModuleProxy.scheduleOnRuntimeWithId === 'function'
-    ) {
-      const invoke = (): ReturnValue => {
-        'worklet';
-        return worklet(...args);
-      };
-      g.__workletsModuleProxy.scheduleOnRuntimeWithId(runtimeId, invoke);
-    }
-    return;
-  }
   const onRuntime = (): ReturnValue => {
     'worklet';
     return worklet(...args);
