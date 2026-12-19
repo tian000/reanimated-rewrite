@@ -122,6 +122,7 @@ function handleEchoHttp(req, res) {
       const payload = JSON.stringify({
         method: req.method ?? 'POST',
         contentType: req.headers['content-type'] ?? '',
+        headers: req.headers,
         body: buf.toString('utf8'),
         byteLength: buf.length,
         base64: buf.toString('base64'),

@@ -1280,8 +1280,13 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     for (var i = 0; i < ks.length; i++) lines.push(ks[i] + ': ' + this._respHeaders[ks[i]]);
     return lines.length ? lines.join('\r\n') + '\r\n' : '';
   };
+  var xhrCookieJar = {};
   XMLHttpRequest.prototype.abort = function() {
-    if (this.readyState === 0 || this.readyState === 4) return;
+    if (this.readyState === 0) return;
+    if (this.readyState === 4) {
+      this.readyState = 0;
+      return;
+    }
     this._aborted = true;
     this.readyState = 0;
     this._emit('abort');
@@ -1320,6 +1325,14 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     if (this._method === 'POST' && payload === '' && !this._reqHeaders['content-length']) {
       this._reqHeaders['content-length'] = '0';
     }
+    if (this.withCredentials) {
+      var ckKeys = Object.keys(xhrCookieJar);
+      if (ckKeys.length > 0 && !this._reqHeaders['cookie']) {
+        var pairs = [];
+        for (var cki = 0; cki < ckKeys.length; cki++) pairs.push(ckKeys[cki] + '=' + xhrCookieJar[ckKeys[cki]]);
+        this._reqHeaders['cookie'] = pairs.join('; ');
+      }
+    }
     var uploadTotal = typeof payload === 'string' ? utf8Encode(payload).byteLength : (payload && payload.byteLength ? payload.byteLength : 0);
     var timeoutId = null;
     if (this.timeout > 0) {
@@ -1351,6 +1364,11 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
       self.statusText = res.statusText || '';
       self.responseURL = res.url || self._url;
       try { self._respHeaders = JSON.parse(res.headersJson || '{}'); } catch (e) { self._respHeaders = {}; }
+      if (self.withCredentials && self._respHeaders['set-cookie']) {
+        var sc = String(self._respHeaders['set-cookie']).split(';')[0];
+        var eq = sc.indexOf('=');
+        if (eq > 0) xhrCookieJar[sc.slice(0, eq).trim()] = sc.slice(eq + 1).trim();
+      }
       self.readyState = 2;
       self._emit('readystatechange');
       self.readyState = 3;
@@ -1450,7 +1468,7 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
       } else if (ev.kind === 4) {
         if (self.readyState === 3) return;
         self.readyState = 3;
-        var closeCode = ev.code || 1000;
+        var closeCode = self._closedWithoutCode && (!ev.code || ev.code === 1000) ? 1005 : (ev.code || 1000);
         self._emit('close', { type: 'close', code: closeCode, reason: ev.text || '', wasClean: closeCode !== 1006 });
       }
     });
@@ -1485,6 +1503,7 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
   WebSocket.prototype.close = function(code, reason) {
     if (this.readyState === 2 || this.readyState === 3) return;
     var wasConnecting = this.readyState === 0;
+    this._closedWithoutCode = code === undefined;
     this.readyState = 2;
     g.__workletsWsClose(this._id, code !== undefined ? Number(code) : 1000, reason !== undefined ? String(reason) : '');
     if (wasConnecting) {
