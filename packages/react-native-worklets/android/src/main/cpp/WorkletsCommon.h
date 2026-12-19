@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace rnw {
 
@@ -108,6 +109,9 @@ class JavaBridge {
   // Same, but onto the React Native JS queue (the JS thread).
   bool postToJsQueue(uint64_t engineHandle);
 
+  // Reads `assets/index.android.bundle` for Bundle Mode Worklet Runtimes.
+  bool readBundleAsset(std::vector<uint8_t>& out);
+
   // The JavaVM, for JNI entry points that need to attach explicitly.
   [[nodiscard]] JavaVM* vm() const noexcept { return vm_; }
 
@@ -123,6 +127,7 @@ class JavaBridge {
   jclass moduleClass_{nullptr};  // global reference
   jmethodID postToMain_{nullptr};
   jmethodID postToJs_{nullptr};
+  jmethodID readBundleAsset_{nullptr};
 };
 
 // --- thread identity --------------------------------------------------------

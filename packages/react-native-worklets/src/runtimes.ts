@@ -182,6 +182,15 @@ export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
   ...args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
+    const runtimeId = (workletRuntime as { runtimeId?: number }).runtimeId;
+    if (
+      typeof runtimeId === 'number' &&
+      typeof WorkletsModule.isRuntimeAlive === 'function' &&
+      !WorkletsModule.isRuntimeAlive(runtimeId)
+    ) {
+      reject(new Error('[Worklets] Worklet Runtime has been aborted.'));
+      return;
+    }
     const id = nextAsyncCallId++;
     pendingAsyncCalls.set(id, {
       resolve: resolve as (v: unknown) => void,
@@ -207,6 +216,13 @@ export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
   ...args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
+    if (
+      typeof WorkletsModule.isRuntimeAlive === 'function' &&
+      !WorkletsModule.isRuntimeAlive(runtimeId)
+    ) {
+      reject(new Error('[Worklets] Worklet Runtime has been aborted.'));
+      return;
+    }
     const id = nextAsyncCallId++;
     pendingAsyncCalls.set(id, {
       resolve: resolve as (v: unknown) => void,

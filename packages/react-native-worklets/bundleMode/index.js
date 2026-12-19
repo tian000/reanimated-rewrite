@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const path = require('path');
 
 const WORKLETS_PKG_DIR = path.resolve(__dirname, '..');
@@ -56,6 +57,7 @@ const bundleModeMetroConfig = {
 };
 
 function getBundleModeMetroConfig(config = {}) {
+  fs.mkdirSync(WORKLETS_DIR, { recursive: true });
   const next = { ...config };
   const prevSerializer = next.serializer || {};
   const prevPolyfills = Array.isArray(prevSerializer.polyfillModuleNames)
@@ -75,6 +77,18 @@ function getBundleModeMetroConfig(config = {}) {
   next.resolver = {
     ...prevResolver,
     resolveRequest: makeResolveRequest(prevResolver.resolveRequest),
+  };
+
+  const prevWatchFolders = Array.isArray(next.watchFolders) ? next.watchFolders : [];
+  next.watchFolders = prevWatchFolders.includes(WORKLETS_DIR)
+    ? prevWatchFolders
+    : [...prevWatchFolders, WORKLETS_DIR];
+
+  // Worklet modules under `.worklets/<hash>.js` are emitted on the fly during
+  // Babel transform; lazy SHA-1 computation lets Metro hash them on demand.
+  next.watcher = {
+    ...(next.watcher || {}),
+    unstable_lazySha1: true,
   };
 
   return next;

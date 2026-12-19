@@ -95,6 +95,7 @@ void JavaBridge::initialize(JavaVM* vm, jclass moduleClass) {
 
   postToMain_ = environment->GetStaticMethodID(moduleClass_, "postToMainQueue", "(J)V");
   postToJs_ = environment->GetStaticMethodID(moduleClass_, "postToJsQueue", "(J)V");
+  readBundleAsset_ = environment->GetStaticMethodID(moduleClass_, "readBundleAsset", "()[B");
   RW_ASSERT(postToMain_ != nullptr && postToJs_ != nullptr);
   logInfo("JavaBridge initialized");
 }
@@ -158,6 +159,36 @@ bool JavaBridge::postToJsQueue(uint64_t engineHandle) {
     logError("postToJsQueue threw on the Java side");
     return false;
   }
+  return true;
+}
+
+bool JavaBridge::readBundleAsset(std::vector<uint8_t>& out) {
+  reanimated_core::assertNoCoreLockHeldForJsi();
+  if (vm_ == nullptr || readBundleAsset_ == nullptr) {
+    return false;
+  }
+  JNIEnv* environment = env();
+  if (environment == nullptr) {
+    return false;
+  }
+  auto arr = static_cast<jbyteArray>(
+      environment->CallStaticObjectMethod(moduleClass_, readBundleAsset_));
+  if (environment->ExceptionCheck() == JNI_TRUE) {
+    environment->ExceptionDescribe();
+    environment->ExceptionClear();
+    return false;
+  }
+  if (arr == nullptr) {
+    return false;
+  }
+  const jsize len = environment->GetArrayLength(arr);
+  if (len <= 0) {
+    environment->DeleteLocalRef(arr);
+    return false;
+  }
+  out.resize(static_cast<size_t>(len));
+  environment->GetByteArrayRegion(arr, 0, len, reinterpret_cast<jbyte*>(out.data()));
+  environment->DeleteLocalRef(arr);
   return true;
 }
 

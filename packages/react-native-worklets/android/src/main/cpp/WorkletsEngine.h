@@ -329,6 +329,7 @@ class WorkletsEngine final : public CodecHost,
 
   std::mutex lifecycleMu_;
   bool bundleModeEnabled_{false};
+  std::shared_ptr<const facebook::jsi::Buffer> bundleBuffer_;
   bool devMode_{true};
   bool installed_{false};
 

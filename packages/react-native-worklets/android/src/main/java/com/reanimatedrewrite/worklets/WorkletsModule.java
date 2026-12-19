@@ -229,6 +229,25 @@ public class WorkletsModule extends NativeWorkletsModuleSpec {
     context.runOnJSQueueThread(WorkletsModule::nativeDrainJsQueue);
   }
 
+  /** Reads `assets/index.android.bundle` for Bundle Mode Worklet Runtimes. */
+  public static byte[] readBundleAsset() {
+    ReactApplicationContext context = sReactContext;
+    if (context == null) {
+      return null;
+    }
+    try (java.io.InputStream in = context.getAssets().open("index.android.bundle");
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+      byte[] buf = new byte[65536];
+      int n;
+      while ((n = in.read(buf)) > 0) {
+        out.write(buf, 0, n);
+      }
+      return out.toByteArray();
+    } catch (Exception ignored) {
+      return null;
+    }
+  }
+
   // --- native --------------------------------------------------------------
 
   private static native long nativeCreateEngine(long jsiRuntimePtr, boolean bundleModeEnabled);

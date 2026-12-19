@@ -83,6 +83,21 @@ bool WorkletsEngine::attachRnRuntime(jsi::Runtime& runtime, bool bundleModeEnabl
   // can only add to it (a host that installs the module eagerly).
   const jsi::Value bundleFlag = runtime.global().getProperty(runtime, "__WORKLETS_BUNDLE_MODE__");
   bundleModeEnabled_ = bundleModeEnabled || (bundleFlag.isBool() && bundleFlag.getBool());
+  if (bundleModeEnabled_ && bundleBuffer_ == nullptr) {
+    std::vector<uint8_t> bytes;
+    if (android::JavaBridge::shared().readBundleAsset(bytes) && !bytes.empty()) {
+      class VectorBuffer final : public jsi::Buffer {
+       public:
+        explicit VectorBuffer(std::vector<uint8_t> data) : data_(std::move(data)) {}
+        size_t size() const override { return data_.size(); }
+        const uint8_t* data() const override { return data_.data(); }
+       private:
+        std::vector<uint8_t> data_;
+      };
+      bundleBuffer_ = std::make_shared<VectorBuffer>(std::move(bytes));
+      android::logInfo("loaded Bundle Mode asset (%zu bytes)", bundleBuffer_->size());
+    }
+  }
   const jsi::Value dev = runtime.global().getProperty(runtime, "__DEV__");
   devMode_ = !dev.isBool() || dev.getBool();
   android::logInfo("attached the React Native runtime (bundle mode %s)",
@@ -225,6 +240,18 @@ void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context,
     }
   }
   installProxyObject(context);
+  if (bundleModeEnabled_ && bundleBuffer_ != nullptr) {
+    global.setProperty(runtime, "__WORKLETS_LOADING_BUNDLE__", jsi::Value(true));
+    try {
+      (void)runtime.evaluateJavaScript(bundleBuffer_, "index.android.bundle");
+    } catch (const jsi::JSError& err) {
+      android::logError("Bundle Mode eval error on runtime %u: %s", context.runtimeId,
+                        err.getMessage().c_str());
+    } catch (const std::exception& err) {
+      android::logError("Bundle Mode eval error on runtime %u: %s", context.runtimeId, err.what());
+    }
+    global.setProperty(runtime, "__WORKLETS_LOADING_BUNDLE__", jsi::Value(false));
+  }
   if (isUiRuntime) {
     using InstallUiFn = void (*)(void*);
     void* reanimLib = dlopen("librnreanimated.so", RTLD_NOLOAD | RTLD_NOW);
@@ -555,7 +582,7 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintWorklet(RuntimeContext& 
       }
     }
   }
-  if (hash == 0 || code.empty()) {
+  if (hash == 0 || (code.empty() && !bundleModeEnabled_)) {
     android::logWarn("a worklet arrived without a hash or without code; it cannot run");
     refusals_.fetch_add(1, std::memory_order_acq_rel);
     return nullptr;
@@ -831,10 +858,10 @@ jsi::Value WorkletsEngine::materializeSerializable(
 jsi::Value WorkletsEngine::materializeWorkletFunction(
     RuntimeContext& context, const std::shared_ptr<NativeSerializable>& serializable) {
   jsi::Runtime& runtime = *context.runtime;
-  // Fast path: a worklet whose code never reads `this.__closure` or `_recur`
-  // can return its cached compiled JS function directly with zero wrapper allocation.
+  // Fast path: a non-Bundle-Mode worklet whose code never reads `this.__closure`
+  // or `_recur` can return its cached compiled JS function directly.
   const bool usesRecur = serializable->code().find("_recur") != std::string::npos;
-  if (!usesRecur && serializable->workletHash() != 0 &&
+  if (!serializable->code().empty() && !usesRecur && serializable->workletHash() != 0 &&
       serializable->code().find("this.__closure") == std::string::npos) {
     return jsi::Value(runtime, compiledWorklet(context, *serializable));
   }
@@ -891,6 +918,31 @@ jsi::Function WorkletsEngine::compiledWorklet(RuntimeContext& context,
   if (found != context.workletFunctions.end()) {
     return found->second.getFunction(runtime);
   }
+  // Bundle Mode: resolve the pre-bundled `.worklets/<hash>.js` module via Metro's `__r(hash)`.
+  if (worklet.code().empty() && bundleModeEnabled_) {
+    const jsi::Value req = runtime.global().getProperty(runtime, "__r");
+    if (!req.isObject() || !req.getObject(runtime).isFunction(runtime)) {
+      throw jsi::JSError(runtime, "Bundle Mode: Metro __r is not available on this runtime");
+    }
+    jsi::Value mod = req.getObject(runtime).getFunction(runtime).call(
+        runtime, jsi::Value(static_cast<double>(hash)));
+    jsi::Value exported = std::move(mod);
+    if (exported.isObject() && exported.getObject(runtime).hasProperty(runtime, "default")) {
+      exported = exported.getObject(runtime).getProperty(runtime, "default");
+    }
+    if (!exported.isObject() || !exported.getObject(runtime).isFunction(runtime)) {
+      throw jsi::JSError(runtime, "Bundle Mode: worklet module " + std::to_string(hash) +
+                                      " did not export a function");
+    }
+    if (context.workletFunctions.size() >= kMaxCachedWorkletsPerRuntime) {
+      context.workletFunctions.clear();
+    }
+    jsi::Object fnObj = exported.getObject(runtime);
+    auto [inserted, ok] = context.workletFunctions.emplace(hash, std::move(fnObj));
+    (void)ok;
+    context.workletCompiles += 1;
+    return inserted->second.getFunction(runtime);
+  }
   // Eager prepare, then evaluate the prepared module: never a per-worklet
   // evaluateJavaScript (P7, gate desktop/eager-prepared-fallback).
   const std::string sourceUrl = "worklet-" + std::to_string(hash) + ".js";
@@ -922,6 +974,30 @@ jsi::Value WorkletsEngine::invokeWorklet(RuntimeContext& context,
   jsi::Runtime& runtime = *context.runtime;
   context.workletInvocations += 1;
   jsi::Function function = compiledWorklet(context, worklet);
+  // Bundle Mode: closure-free exports carry `__workletHash` directly; closure-
+  // capturing exports are factory functions `factory(closureArray) => workletFn`.
+  if (worklet.code().empty() && bundleModeEnabled_) {
+    if (function.hasProperty(runtime, "__workletHash")) {
+      return count == 0 ? function.call(runtime) : function.call(runtime, args, count);
+    }
+    jsi::Value closure = jsi::Value::undefined();
+    if (worklet.payload() != nullptr) {
+      bool decoded = false;
+      closure = codec_.decode(context, *worklet.payload(), decoded);
+      if (!decoded) {
+        closure = jsi::Value::undefined();
+      }
+    }
+    if (!closure.isObject()) {
+      closure = jsi::Value(jsi::Array(runtime, 0));
+    }
+    jsi::Value built = function.call(runtime, std::move(closure));
+    if (!built.isObject() || !built.getObject(runtime).isFunction(runtime)) {
+      throw jsi::JSError(runtime, "Bundle Mode: worklet factory did not return a function");
+    }
+    jsi::Function workletFn = built.getObject(runtime).getFunction(runtime);
+    return count == 0 ? workletFn.call(runtime) : workletFn.call(runtime, args, count);
+  }
   const bool usesRecur = worklet.code().find("_recur") != std::string::npos;
   const bool usesClosure = worklet.code().find("this.__closure") != std::string::npos;
   if (!usesRecur && !usesClosure) {
