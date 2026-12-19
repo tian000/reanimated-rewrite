@@ -1077,10 +1077,17 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
   WebSocket.prototype.send = function() {};
   WebSocket.prototype.close = function() { this.readyState = 3; };
 
+  function FormData() {
+    this._parts = [];
+  }
+  FormData.prototype.append = function(k, v, filename) { this._parts.push([String(k), v, filename]); };
+  FormData.prototype.getParts = function() { return this._parts.slice(); };
+
   g.AbortSignal = AbortSignal;
   g.AbortController = AbortController;
   g.Headers = Headers;
   g.Blob = Blob;
+  g.FormData = FormData;
   g.FileReader = FileReader;
   g.XMLHttpRequest = XMLHttpRequest;
   g.Request = Request;
@@ -2447,8 +2454,16 @@ jsi::Value WorkletsEngine::runOnUISync(RuntimeContext& caller, const jsi::Value&
           return;
         }
         try {
+          static thread_local uint32_t sUiSyncDepth = 0;
+          struct DepthGuard {
+            uint32_t& d;
+            explicit DepthGuard(uint32_t& ref) : d(ref) { d += 1; }
+            ~DepthGuard() { d -= 1; }
+          } depthGuard(sUiSyncDepth);
           const jsi::Value value = self->invokeWorklet(*context, *payload, nullptr, 0);
-          (void)runtime.drainMicrotasks();
+          if (sUiSyncDepth == 1) {
+            (void)runtime.drainMicrotasks();
+          }
           result.frame = self->codec_.encode(*context, value);
           result.ok = result.frame != nullptr;
           if (!result.ok) {
@@ -2910,8 +2925,16 @@ jsi::Value WorkletsEngine::runOnRuntimeSync(RuntimeContext& caller,
       result.error = "the Worklet Runtime went away";
       return;
     }
+    static thread_local uint32_t sWorkerSyncDepth = 0;
+    struct DepthGuard {
+      uint32_t& d;
+      explicit DepthGuard(uint32_t& ref) : d(ref) { d += 1; }
+      ~DepthGuard() { d -= 1; }
+    } depthGuard(sWorkerSyncDepth);
     const jsi::Value value = self->callSerializable(*context, payload, nullptr);
-    (void)runtime.drainMicrotasks();
+    if (sWorkerSyncDepth == 1) {
+      (void)runtime.drainMicrotasks();
+    }
     result.frame = self->codec_.encode(*context, value);
     result.ok = result.frame != nullptr;
     if (!result.ok) {
