@@ -88,7 +88,7 @@ function handleEchoHttp(req, res) {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
   const pathname = url.pathname;
   if (pathname === '/echo/json') {
-    const body = JSON.stringify({ message: ECHO_TEXT, ok: true });
+    const body = JSON.stringify({ id: 1, title: ECHO_TEXT, completed: false });
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
     res.end(body);
     return;
@@ -119,11 +119,18 @@ function handleEchoHttp(req, res) {
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       const buf = Buffer.concat(chunks);
-      res.writeHead(200, {
-        'Content-Type': req.headers['content-type'] ?? 'application/octet-stream',
-        'Content-Length': buf.length,
+      const payload = JSON.stringify({
+        method: req.method ?? 'POST',
+        contentType: req.headers['content-type'] ?? '',
+        body: buf.toString('utf8'),
+        byteLength: buf.length,
+        base64: buf.toString('base64'),
       });
-      res.end(buf);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(payload),
+      });
+      res.end(payload);
     });
     return;
   }
