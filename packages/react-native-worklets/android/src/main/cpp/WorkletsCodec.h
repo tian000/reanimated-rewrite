@@ -51,6 +51,8 @@ struct RuntimeContext {
   // kMaxCachedWorkletsPerRuntime; cleared before the runtime dies (P4).
   std::unordered_map<uint64_t, facebook::jsi::Object> workletFunctions;
   std::unordered_map<uint64_t, std::shared_ptr<facebook::jsi::WeakObject>> unpackedCache;
+  std::unordered_map<uint64_t, std::shared_ptr<facebook::jsi::Function>> asyncCallbacks;
+  uint64_t nextAsyncCallbackId{1};
   uint64_t workletCompiles{0};
   uint64_t workletInvocations{0};
   uint64_t encodeFallbacks{0};
@@ -67,6 +69,7 @@ struct RuntimeContext {
     }
     workletFunctions.clear();
     unpackedCache.clear();
+    asyncCallbacks.clear();
     // P4: the per-runtime PropNameID / shared-graph caches are dropped while the
     // runtime is still alive, so no cached handle outlives it.
     bridge.reset();

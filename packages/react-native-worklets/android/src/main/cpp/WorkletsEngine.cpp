@@ -845,9 +845,14 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
                 }
               }
             }
-            auto onDone = std::make_shared<jsi::Function>(args[4].getObject(rt).getFunction(rt));
+            uint64_t cbId = 0;
+            if (RuntimeContext* callerCtx = engine->contextOf(runtimeId)) {
+              cbId = callerCtx->nextAsyncCallbackId++;
+              callerCtx->asyncCallbacks[cbId] =
+                  std::make_shared<jsi::Function>(args[4].getObject(rt).getFunction(rt));
+            }
             std::thread([weak, runtimeId, method, url, headersJson,
-                         bodyBytes = std::move(bodyBytes), onDone]() {
+                         bodyBytes = std::move(bodyBytes), cbId]() {
               android::JavaBridge::HttpResponse resp =
                   android::JavaBridge::shared().httpRequest(method, url, headersJson, bodyBytes);
               const std::shared_ptr<WorkletsEngine> eng = weak.lock();
@@ -855,7 +860,21 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
                 return;
               }
               auto sharedResp = std::make_shared<android::JavaBridge::HttpResponse>(std::move(resp));
-              (void)eng->postToRuntime(runtimeId, [onDone, sharedResp](jsi::Runtime& target) {
+              (void)eng->postToRuntime(runtimeId, [weak, runtimeId, cbId, sharedResp](jsi::Runtime& target) {
+                const std::shared_ptr<WorkletsEngine> live = weak.lock();
+                if (live == nullptr) {
+                  return;
+                }
+                RuntimeContext* targetCtx = live->contextOf(runtimeId);
+                if (targetCtx == nullptr || targetCtx->runtime != &target) {
+                  return;
+                }
+                auto it = targetCtx->asyncCallbacks.find(cbId);
+                if (it == targetCtx->asyncCallbacks.end() || it->second == nullptr) {
+                  return;
+                }
+                std::shared_ptr<jsi::Function> onDone = std::move(it->second);
+                targetCtx->asyncCallbacks.erase(it);
                 jsi::Object res(target);
                 res.setProperty(target, "status", jsi::Value(sharedResp->status));
                 res.setProperty(target, "statusText",
