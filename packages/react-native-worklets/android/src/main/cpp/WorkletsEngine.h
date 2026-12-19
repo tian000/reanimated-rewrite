@@ -123,6 +123,8 @@ class WorkletsEngine final : public CodecHost,
   std::shared_ptr<NativeSerializable> serializableForFunction(
       RuntimeContext& context, const facebook::jsi::Function& function,
       const std::string& name) override;
+  std::shared_ptr<NativeSerializable> serializableForRemotePlaceholder(
+      uint32_t ownerRuntimeId, uint32_t remoteId) override;
   std::shared_ptr<NativeSerializable> serializableForBigInt(
       RuntimeContext& context, const facebook::jsi::Value& value) override;
   std::shared_ptr<NativeSerializable> tryEncodeCustomSerializable(

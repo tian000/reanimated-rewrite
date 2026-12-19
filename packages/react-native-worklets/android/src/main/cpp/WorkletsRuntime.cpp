@@ -292,8 +292,10 @@ void UiRuntimeHost::drain(bool frameDue) {
   activeRuntime_ = &runtime;
   if (frameDue) {
     context_.rootTaskId.fetch_add(1, std::memory_order_acq_rel);
+    runtime.global().setProperty(runtime, "__frameTimestamp", jsi::Value(android::nowMs()));
     (void)runLoop_.runFrame();
     (void)runtime.drainMicrotasks();
+    runtime.global().setProperty(runtime, "__frameTimestamp", jsi::Value::undefined());
     executedJobs_.fetch_add(1, std::memory_order_acq_rel);
     if (runLoop_.queuedFrameCallbacks() > 0 || runLoop_.queuedFrameFinalizers() > 0) {
       if (!armChoreographerFrame()) {

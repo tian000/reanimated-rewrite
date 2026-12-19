@@ -1381,6 +1381,21 @@ double WorkletsEngine::numericOf(RuntimeContext& context, const jsi::Value& valu
   return decoded && resolved.isNumber() ? resolved.getNumber() : 0.0;
 }
 
+std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForRemotePlaceholder(
+    uint32_t ownerRuntimeId, uint32_t remoteId) {
+  std::shared_ptr<NativeSerializable> existing = mintEmpty(SerializableKind::RemoteFunction);
+  if (existing == nullptr) {
+    return nullptr;
+  }
+  std::string remoteName;
+  RemoteFunctionTable::Info info;
+  if (remoteFunctions_.info(remoteId, info)) {
+    remoteName = info.name;
+  }
+  existing->setRemote(ownerRuntimeId, remoteId, std::move(remoteName));
+  return existing;
+}
+
 std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForFunction(
     RuntimeContext& context, const jsi::Function& function, const std::string& name) {
   jsi::Runtime& runtime = *context.runtime;

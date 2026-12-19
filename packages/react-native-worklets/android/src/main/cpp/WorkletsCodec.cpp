@@ -444,6 +444,23 @@ bool WorkletsCodec::writeObject(RuntimeContext& context,
                                  serializable->handleGeneration(),
                                  static_cast<uint8_t>(SerializableKind::RemoteFunction));
   }
+  const jsi::Value isRemotePlaceholder = object.getProperty(runtime, "__remoteFunction");
+  if (isRemotePlaceholder.isBool() && isRemotePlaceholder.getBool()) {
+    const jsi::Value remoteIdVal = object.getProperty(runtime, "__remoteFunctionId");
+    const jsi::Value remoteRtVal = object.getProperty(runtime, "__remoteRuntimeId");
+    if (remoteIdVal.isNumber() && remoteRtVal.isNumber()) {
+      const std::shared_ptr<NativeSerializable> serializable =
+          host_.serializableForRemotePlaceholder(
+              static_cast<uint32_t>(remoteRtVal.getNumber()),
+              static_cast<uint32_t>(remoteIdVal.getNumber()));
+      if (serializable != nullptr && serializable->hasHandle()) {
+        recordEncodedRef(serializable->handleSlot(), serializable->handleGeneration());
+        return writer.writeHandleRef(serializable->handleSlot(),
+                                     serializable->handleGeneration(),
+                                     static_cast<uint8_t>(SerializableKind::RemoteFunction));
+      }
+    }
+  }
   if (object.isArray(runtime)) {
     return writeArray(context, object, writer, depth);
   }

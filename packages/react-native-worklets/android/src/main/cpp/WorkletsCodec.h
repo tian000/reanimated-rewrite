@@ -89,6 +89,8 @@ class CodecHost {
   virtual std::shared_ptr<NativeSerializable> serializableForFunction(
       RuntimeContext& context, const facebook::jsi::Function& function,
       const std::string& name) = 0;
+  virtual std::shared_ptr<NativeSerializable> serializableForRemotePlaceholder(
+      uint32_t ownerRuntimeId, uint32_t remoteId) = 0;
 
   // Registers a BigInt payload.
   virtual std::shared_ptr<NativeSerializable> serializableForBigInt(
