@@ -191,29 +191,45 @@ function applyDecoration(decoration: Decoration, normalized: number, animation: 
 export function decorateAnimation<T extends AnimationObject | StyleLayoutAnimation>(animation: T): void {
   const baseOnStart = animation.onStart;
   const baseOnFrame = animation.onFrame;
-  const state: { decoration: Decoration | null } = { decoration: null };
+  const state: {
+    decoration: Decoration | null;
+    innerCurrent: number;
+  } = { decoration: null, innerCurrent: 0 };
 
   animation.onStart = (nextAnimation: any, current: any, timestamp: Timestamp, previous: any): void => {
     const effectiveCurrent = current !== undefined ? current : nextAnimation.toValue;
     state.decoration = resolveDecoration(effectiveCurrent, nextAnimation.toValue);
-    const innerStart =
-      state.decoration === null ? effectiveCurrent : state.decoration.start;
+    if (state.decoration !== null && state.decoration.kind !== 'number') {
+      const savedTarget = nextAnimation.toValue;
+      nextAnimation.toValue = state.decoration.end;
+      baseOnStart(nextAnimation, state.decoration.start, timestamp, previous);
+      state.innerCurrent =
+        typeof nextAnimation.current === 'number' ? nextAnimation.current : state.decoration.start;
+      nextAnimation.toValue = savedTarget;
+      nextAnimation.current = effectiveCurrent;
+      return;
+    }
+    const innerStart = state.decoration === null ? effectiveCurrent : state.decoration.start;
     baseOnStart(nextAnimation, innerStart, timestamp, previous);
     nextAnimation.startValue = state.decoration === null ? effectiveCurrent : nextAnimation.startValue;
-    if (state.decoration !== null && state.decoration.kind !== 'number') {
-      nextAnimation.current = effectiveCurrent;
-    }
   };
 
   animation.onFrame = (nextAnimation: any, timestamp: Timestamp): boolean => {
-    const finished = baseOnFrame(nextAnimation, timestamp);
     const decoration = state.decoration;
     if (decoration !== null && decoration.kind !== 'number') {
+      const savedTarget = nextAnimation.toValue;
+      nextAnimation.toValue = decoration.end;
+      nextAnimation.current = state.innerCurrent;
+      const finished = baseOnFrame(nextAnimation, timestamp);
+      state.innerCurrent =
+        typeof nextAnimation.current === 'number' ? nextAnimation.current : decoration.end;
+      nextAnimation.toValue = savedTarget;
       const normalized =
-        typeof nextAnimation.__normalized === 'number' ? nextAnimation.__normalized : 0;
+        typeof nextAnimation.__normalized === 'number' ? nextAnimation.__normalized : finished ? 1 : 0;
       applyDecoration(decoration, normalized, nextAnimation);
+      return finished;
     }
-    return finished;
+    return baseOnFrame(nextAnimation, timestamp);
   };
 }
 
