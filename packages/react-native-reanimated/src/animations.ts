@@ -536,6 +536,7 @@ const withSpringImpl = <T extends AnimatableValue>(
       onStart(nextAnimation, current, timestamp) {
         const startValue = typeof current === 'number' ? current : Number(current);
         const target = nextAnimation.toValue as number;
+        nextAnimation.current = startValue as T;
         nextAnimation.startValue = startValue;
         nextAnimation.startTimestamp = timestamp;
         nextAnimation.lastTimestamp = timestamp;
