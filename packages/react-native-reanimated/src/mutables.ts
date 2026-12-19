@@ -276,14 +276,23 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
     return mutable._value;
   };
 
+  let writeDepth = 0;
   const writeCurrent = (next: Value): void => {
-    // Sync the new value to native BEFORE `valueSetter` triggers `emitWrite`,
-    // so synchronous mappers reading `.value` (which calls `sync.getBlocking()`)
-    // observe the newly written value instead of the stale pre-write value.
-    if (sync !== null && !isAnimationObject(next)) {
-      sync.setBlocking(next);
+    if (writeDepth >= 8) {
+      return;
     }
-    valueSetter(mutable, next);
+    writeDepth += 1;
+    try {
+      // Sync the new value to native BEFORE `valueSetter` triggers `emitWrite`,
+      // so synchronous mappers reading `.value` (which calls `sync.getBlocking()`)
+      // observe the newly written value instead of the stale pre-write value.
+      if (sync !== null && !isAnimationObject(next)) {
+        sync.setBlocking(next);
+      }
+      valueSetter(mutable, next);
+    } finally {
+      writeDepth -= 1;
+    }
   };
 
   const mutable: Mutable<Value> = {

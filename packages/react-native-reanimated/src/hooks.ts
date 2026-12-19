@@ -31,7 +31,7 @@ import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
 import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
-import { cancelAnimation, makeMutable } from './mutables';
+import { makeMutable } from './mutables';
 import { ReducedMotionManager } from './reducedMotion';
 import { makeViewDescriptorsSet } from './ViewDescriptorsSet';
 import { WorkletEventHandler } from './WorkletEventHandler';
@@ -440,14 +440,6 @@ export function useSharedValue<Value>(initialValue: Value | (() => Value)): Shar
       typeof initialValue === 'function' ? (initialValue as () => Value)() : initialValue;
     ref.current = makeMutable(initial);
   }
-  React.useEffect(() => {
-    const sv = ref.current;
-    return () => {
-      if (sv !== null) {
-        cancelAnimation(sv);
-      }
-    };
-  }, []);
   return ref.current;
 }
 
