@@ -314,19 +314,26 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
       writeCurrent(applyModifier(readCurrent(), next));
     },
     modify(modifier?: (value: Value) => Value, forceUpdate = false): void {
-      if (modifier !== undefined) {
-        const prev = readCurrent();
-        const result = modifier(prev);
-        const updated = result !== undefined ? result : prev;
-        mutable._value = updated;
-        if (sync !== null) {
-          sync.setBlocking(updated);
+      const apply = (): void => {
+        if (modifier !== undefined) {
+          const prev = readCurrent();
+          const result = modifier(prev);
+          const updated = result !== undefined ? result : prev;
+          mutable._value = updated;
+          if (sync !== null) {
+            sync.setBlocking(updated);
+          }
         }
+        if (forceUpdate || modifier !== undefined) {
+          notifyListeners(mutable);
+          emitWrite(mutable);
+        }
+      };
+      if (!IS_JEST && sync !== null) {
+        void Promise.resolve().then(apply);
+        return;
       }
-      if (forceUpdate || modifier !== undefined) {
-        notifyListeners(mutable);
-        emitWrite(mutable);
-      }
+      apply();
     },
     addListener(listenerID: number, listener: Listener<Value>): void {
       const listeners = listenersOf(mutable);

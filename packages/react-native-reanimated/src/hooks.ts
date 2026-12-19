@@ -734,7 +734,26 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
   handlersRef.current = typeof handlers === 'function' ? { onScroll: handlers } : handlers;
   void dependencies;
 
-  const depsKey = dependenciesKey(dependencies);
+  const computeClosureKey = (): string => {
+    const parts: string[] = [dependenciesKey(dependencies)];
+    if (dependencies === undefined) {
+      const map = handlersRef.current as Record<string, unknown>;
+      for (const k of Object.keys(map)) {
+        const fn = map[k] as { __closure?: Record<string, unknown> } | undefined;
+        const closure = fn?.__closure;
+        if (closure !== undefined && closure !== null && typeof closure === 'object') {
+          for (const ck of Object.keys(closure)) {
+            const v = closure[ck];
+            parts.push(
+              `${k}.${ck}=${typeof v === 'object' && v !== null ? 'obj' : String(v)}`
+            );
+          }
+        }
+      }
+    }
+    return parts.join('|');
+  };
+  const depsKey = computeClosureKey();
   const lastDepsRef = React.useRef<string>(depsKey);
   if (processedRef.current === null || lastDepsRef.current !== depsKey) {
     lastDepsRef.current = depsKey;
