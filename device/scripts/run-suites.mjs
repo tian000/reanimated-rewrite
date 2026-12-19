@@ -174,20 +174,26 @@ function handleEchoHttp(req, res) {
   }
   if (pathname === '/echo/chunked') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Transfer-Encoding': 'chunked' });
-    res.write('chunk-1-');
-    res.write('chunk-2-');
-    res.end('chunk-3');
+    res.write('chunk-one');
+    res.end('chunk-two');
     return;
   }
   if (pathname === '/echo/latin1') {
-    const buf = Buffer.from([0x63, 0x61, 0x66, 0xe9]);
+    const buf = Buffer.from([0x92]);
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=iso-8859-1', 'Content-Length': buf.length });
     res.end(buf);
     return;
   }
   if (pathname === '/echo/invalid-utf8') {
-    const buf = Buffer.from([0x61, 0xff, 0xfe, 0x62]);
+    const buf = Buffer.from([0x61, 0xff, 0x62]);
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': buf.length });
+    res.end(buf);
+    return;
+  }
+  if (pathname === '/echo/shift-jis') {
+    const malformed = url.searchParams.get('malformed') === '1';
+    const buf = Buffer.from(malformed ? [0x93, 0xfa, 0x96, 0x7b, 0x93] : [0x93, 0xfa, 0x96, 0x7b]);
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=shift_jis', 'Content-Length': buf.length });
     res.end(buf);
     return;
   }

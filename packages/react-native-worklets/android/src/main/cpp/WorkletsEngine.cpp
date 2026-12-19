@@ -1352,23 +1352,38 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
       self._emit('readystatechange');
       var buf = res.body || new ArrayBuffer(0);
       var bytes = new Uint8Array(buf);
+      var clHeader = self.getResponseHeader('content-length');
+      var hasCl = clHeader !== null && clHeader !== '' && !isNaN(Number(clHeader));
+      var totalLen = hasCl ? Number(clHeader) : 0;
       if (bytes.byteLength >= 65536) {
-        self._emit('progress', { type: 'progress', loaded: bytes.byteLength >> 1, total: bytes.byteLength, lengthComputable: true });
+        self._emit('progress', { type: 'progress', loaded: bytes.byteLength >> 1, total: totalLen, lengthComputable: hasCl });
       }
-      self._emit('progress', { type: 'progress', loaded: bytes.byteLength, total: bytes.byteLength, lengthComputable: true });
+      self._emit('progress', { type: 'progress', loaded: bytes.byteLength, total: totalLen, lengthComputable: hasCl });
       if (self.responseType === 'arraybuffer') {
         self.response = buf;
       } else if (self.responseType === 'blob') {
         self.response = new Blob([buf], { type: self.getResponseHeader('content-type') || '' });
       } else {
-        var text = utf8Decode(bytes);
+        var ct = (self.getResponseHeader('content-type') || '').toLowerCase();
+        var text;
+        if (ct.indexOf('iso-8859-1') >= 0 || ct.indexOf('latin1') >= 0 || ct.indexOf('windows-1252') >= 0) {
+          var cp1252 = [0x20AC,0x81,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,0x02C6,0x2030,0x0160,0x2039,0x0152,0x8D,0x017D,0x8F,0x90,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x02DC,0x2122,0x0161,0x203A,0x0153,0x9D,0x017E,0x0178];
+          var chars = '';
+          for (var ci = 0; ci < bytes.length; ci++) {
+            var b = bytes[ci];
+            chars += String.fromCharCode(b >= 0x80 && b <= 0x9F ? cp1252[b - 0x80] : b);
+          }
+          text = chars;
+        } else {
+          text = utf8Decode(bytes);
+        }
         self.responseText = text;
         self.response = self.responseType === 'json' ? (function() { try { return JSON.parse(text); } catch (e) { return null; } })() : text;
       }
       self.readyState = 4;
       self._emit('readystatechange');
-      self._emit('load');
-      self._emit('loadend');
+      self._emit('load', { type: 'load', loaded: bytes.byteLength, total: totalLen, lengthComputable: hasCl });
+      self._emit('loadend', { type: 'loadend', loaded: bytes.byteLength, total: totalLen, lengthComputable: hasCl });
     });
   };
 
