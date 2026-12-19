@@ -149,6 +149,7 @@ function createStyleUpdater<Style extends StyleProps>(
 ): StyleUpdater {
   let running: ReturnType<typeof withStyleAnimation> | null = null;
   let taskId: number | null = null;
+  let lastPublished: Record<string, unknown> | null = null;
 
   state.cancel = (): void => {
     running = null;
@@ -175,9 +176,26 @@ function createStyleUpdater<Style extends StyleProps>(
     for (const key of nextKeys) {
       (state.handle as unknown as Record<string, unknown>)[key] = nextRecord[key];
     }
+    let changedSinceLastPublish = false;
+    if (lastPublished !== null) {
+      const prevKeys = Object.keys(lastPublished);
+      if (prevKeys.length !== nextKeys.size) {
+        changedSinceLastPublish = true;
+      } else {
+        for (const key of nextKeys) {
+          if (!Object.is(lastPublished[key], nextRecord[key])) {
+            changedSinceLastPublish = true;
+            break;
+          }
+        }
+      }
+    }
+    if (nextKeys.size > 0) {
+      lastPublished = { ...nextRecord };
+    }
     let notifiedUi = false;
     const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
-    if (!IS_JEST && notifyUi && isAnimating && nextKeys.size > 0) {
+    if (!IS_JEST && notifyUi && (isAnimating || changedSinceLastPublish) && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
         const descriptors = (
