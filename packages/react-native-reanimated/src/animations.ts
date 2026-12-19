@@ -24,7 +24,6 @@ import { isColor } from './colors';
 import { interpolateColor } from './interpolateColor';
 import { isAnimationObject } from './mutables';
 import { getReduceMotionForAnimation } from './reducedMotion';
-import { IS_JEST, tryRequire } from './internal/runtime';
 import { logger } from './logger';
 import { cancelAnimation } from './mutables';
 
@@ -1049,39 +1048,9 @@ function startStyleAnimations(style: unknown, current: unknown, timestamp: Times
   }
 }
 
-function dispatchAnimationCallback(
-  cb: AnimationCallback | undefined,
-  finished: boolean,
-  current: unknown
-): void {
-  if (typeof cb !== 'function') {
-    return;
-  }
-  if (!IS_JEST && '__workletHash' in cb) {
-    const worklets = tryRequire<{
-      WorkletsModule?: unknown;
-      scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
-    }>('react-native-worklets');
-    if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
-      void worklets.WorkletsModule;
-      worklets.scheduleOnUI(cb as (f: boolean, v: unknown) => void, finished, current);
-      return;
-    }
-  }
-  cb(finished, current as never);
-}
-
 function stepStyleAnimations(style: unknown, timestamp: Timestamp): boolean {
   if (isAnimationObject(style)) {
-    if (style.finished) {
-      return true;
-    }
-    const done = style.onFrame(style, timestamp);
-    if (done) {
-      style.finished = true;
-      dispatchAnimationCallback(style.callback, true, style.current);
-    }
-    return done;
+    return style.onFrame(style, timestamp);
   }
   if (style === null || typeof style !== 'object') {
     return true;
