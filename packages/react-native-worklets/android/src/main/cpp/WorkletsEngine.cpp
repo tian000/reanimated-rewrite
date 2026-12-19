@@ -1599,9 +1599,12 @@ jsi::Value WorkletsEngine::materializeSerializable(
       if (serializable->payload() == nullptr) {
         return jsi::Value::undefined();
       }
+      const bool cacheable = serializable->shouldPersistRemote();
       const uint64_t cacheKey =
-          (static_cast<uint64_t>(serializable->handleSlot()) << 32) |
-          static_cast<uint64_t>(serializable->handleGeneration());
+          cacheable
+              ? ((static_cast<uint64_t>(serializable->handleSlot()) << 32) |
+                 static_cast<uint64_t>(serializable->handleGeneration()))
+              : 0;
       if (cacheKey != 0) {
         auto it = context.unpackedCache.find(cacheKey);
         if (it != context.unpackedCache.end() && it->second != nullptr) {
@@ -2466,7 +2469,9 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintShareable(
 std::shared_ptr<NativeSerializable> WorkletsEngine::mintSynchronizable(RuntimeContext& context,
                                                                      const jsi::Value& initial,
                                                                      bool isFixed) {
-  std::shared_ptr<const reanimated_core::Frame> frame = codec_.encode(context, initial);
+  std::vector<std::pair<uint32_t, uint32_t>> childRefs;
+  std::shared_ptr<const reanimated_core::Frame> frame =
+      codec_.encode(context, initial, &childRefs);
   if (frame == nullptr) {
     return nullptr;
   }
@@ -2475,6 +2480,9 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintSynchronizable(RuntimeCo
     return nullptr;
   }
   payload->setSynchronizable(std::make_shared<SynchronizableSlot>(std::move(frame), isFixed));
+  if (!childRefs.empty()) {
+    payload->adoptChildRefs(weak_from_this(), &serializables_, std::move(childRefs));
+  }
   return payload;
 }
 

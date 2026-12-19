@@ -267,8 +267,16 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
         engine->mintTurboModuleLike(context, argAt(runtime, args, count, 0),
                                     argAt(runtime, args, count, 1)));
   }
-  if (name == "createSerializableObject" || name == "createSerializableArray" ||
-      name == "createSerializableArrayBuffer" || name == "createSerializableLEGACY") {
+  if (name == "createSerializableObject") {
+    std::shared_ptr<NativeSerializable> payload =
+        engine->encodeValue(context, argAt(runtime, args, count, 0));
+    if (payload != nullptr && count >= 2 && boolArg(args, count, 1)) {
+      payload->setShouldPersistRemote(true);
+    }
+    return referenceOf(engine, context, payload);
+  }
+  if (name == "createSerializableArray" || name == "createSerializableArrayBuffer" ||
+      name == "createSerializableLEGACY") {
     return encodeAsReference(engine, context, argAt(runtime, args, count, 0));
   }
   if (name == "createSerializableMap") {

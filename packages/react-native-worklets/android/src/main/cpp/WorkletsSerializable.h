@@ -145,6 +145,9 @@ class NativeSerializable {
   [[nodiscard]] uint32_t remoteId() const noexcept { return remoteId_; }
 
   // Custom Serializable payload.
+  void setShouldPersistRemote(bool persist) noexcept { shouldPersistRemote_ = persist; }
+  [[nodiscard]] bool shouldPersistRemote() const noexcept { return shouldPersistRemote_; }
+
   void setCustomTypeId(uint32_t typeId) noexcept { customTypeId_ = typeId; }
   [[nodiscard]] uint32_t customTypeId() const noexcept { return customTypeId_; }
 
@@ -252,6 +255,7 @@ class NativeSerializable {
   uint64_t workletHash_{0};
   uint32_t remoteRuntimeId_{0};
   uint32_t remoteId_{0};
+  bool shouldPersistRemote_{false};
   uint32_t customTypeId_{0};
   uint32_t opaqueRuntimeId_{0};
   uint32_t hostRuntimeId_{0};

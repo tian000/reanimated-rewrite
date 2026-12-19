@@ -251,7 +251,7 @@ bool WorkletsCodec::writeReference(RuntimeContext& context,
   if (reference->serializableKind() == SerializableKind::Value) {
     const std::shared_ptr<NativeSerializable> child =
         host_.lookupSerializable(reference->slot(), reference->generation());
-    if (child != nullptr && child->payload() != nullptr &&
+    if (child != nullptr && !child->shouldPersistRemote() && child->payload() != nullptr &&
         child->payload()->stats().refCount == 0) {
       bool decoded = false;
       const jsi::Value inner = decode(context, *child->payload(), decoded);
