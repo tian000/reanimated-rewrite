@@ -957,7 +957,9 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
   AbortSignal.prototype._trigger = function(reason) {
     if (this.aborted) return;
     this.aborted = true;
-    this.reason = reason !== undefined ? reason : new Error('Aborted');
+    var defaultReason = new Error('The operation was aborted.');
+    defaultReason.name = 'AbortError';
+    this.reason = reason !== undefined ? reason : defaultReason;
     if (typeof this.onabort === 'function') this.onabort({ type: 'abort' });
     for (var i = 0; i < this._listeners.length; i++) this._listeners[i]({ type: 'abort' });
   };
@@ -1133,7 +1135,29 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
   };
   XMLHttpRequest.prototype.send = function(body) {
     var self = this;
-    var payload = body == null ? '' : (body instanceof Blob ? body._bytes : body);
+    var payload;
+    if (body == null) {
+      payload = '';
+    } else if (body instanceof FormData || (typeof body === 'object' && Array.isArray(body._parts))) {
+      var boundary = '----WorkletsFormBoundary7MA4YWxkTrZu0gW';
+      var out = '';
+      var parts = body._parts;
+      for (var pi = 0; pi < parts.length; pi++) {
+        var name = String(parts[pi][0]);
+        var val = parts[pi][1];
+        var fname = parts[pi][2];
+        out += '--' + boundary + '\r\n';
+        out += 'Content-Disposition: form-data; name="' + name + '"' + (fname ? '; filename="' + String(fname) + '"' : '') + '\r\n\r\n';
+        out += (val instanceof Blob ? utf8Decode(val._bytes) : String(val)) + '\r\n';
+      }
+      out += '--' + boundary + '--\r\n';
+      this._reqHeaders['content-type'] = 'multipart/form-data; boundary=' + boundary;
+      payload = out;
+    } else if (body instanceof Blob) {
+      payload = body._bytes;
+    } else {
+      payload = body;
+    }
     g.__workletsHttpSend(this._method, this._url, JSON.stringify(this._reqHeaders), payload, function(res) {
       if (self._aborted) return;
       if (res.error) {
@@ -1153,6 +1177,9 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
       self._emit('readystatechange');
       var buf = res.body || new ArrayBuffer(0);
       var bytes = new Uint8Array(buf);
+      if (bytes.byteLength >= 65536) {
+        self._emit('progress', { type: 'progress', loaded: bytes.byteLength >> 1, total: bytes.byteLength, lengthComputable: true });
+      }
       self._emit('progress', { type: 'progress', loaded: bytes.byteLength, total: bytes.byteLength, lengthComputable: true });
       if (self.responseType === 'arraybuffer') {
         self.response = buf;
