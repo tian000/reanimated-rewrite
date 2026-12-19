@@ -177,7 +177,7 @@ function createStyleUpdater<Style extends StyleProps>(
     }
     let notifiedUi = false;
     const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
-    if (!IS_JEST && notifyUi && nextKeys.size > 0) {
+    if (!IS_JEST && notifyUi && isAnimating && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
         const descriptors = (
@@ -214,11 +214,7 @@ function createStyleUpdater<Style extends StyleProps>(
     if (allDirectNativeProps) {
       for (const key of nextKeys) {
         if (
-          (key !== 'width' &&
-            key !== 'height' &&
-            key !== 'left' &&
-            key !== 'top' &&
-            key !== 'opacity') ||
+          (key !== 'width' && key !== 'height' && key !== 'opacity') ||
           typeof nextRecord[key] !== 'number'
         ) {
           allDirectNativeProps = false;
