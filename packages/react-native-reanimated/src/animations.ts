@@ -896,6 +896,7 @@ export function withSequence<T extends AnimatableValue>(
         return false;
       }
       active.finished = true;
+      (nextAnimation as unknown as { __stepCompleted?: boolean }).__stepCompleted = true;
       active.callback?.(true, active.current as never);
       sequence.animationIndex += 1;
       const next = animations[sequence.animationIndex];

@@ -177,7 +177,7 @@ function createStyleUpdater<Style extends StyleProps>(
     }
     let notifiedUi = false;
     const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
-    if (!IS_JEST && notifyUi && isAnimating && nextKeys.size > 0) {
+    if (!IS_JEST && notifyUi && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
         const descriptors = (
@@ -210,7 +210,7 @@ function createStyleUpdater<Style extends StyleProps>(
     // geometry/opacity props directly on the UI thread via View.layout/setAlpha;
     // skipping React re-renders mid-animation for those props avoids Fabric commit
     // races with `_obtainProp` while preserving React commits for colors/margins/% strings.
-    let allDirectNativeProps = notifiedUi && nextKeys.size > 0;
+    let allDirectNativeProps = notifiedUi && isAnimating && nextKeys.size > 0;
     if (allDirectNativeProps) {
       for (const key of nextKeys) {
         if (
@@ -244,7 +244,7 @@ function createStyleUpdater<Style extends StyleProps>(
     if (!hasStyleAnimations(nextStyle)) {
       running = null;
       pendingStart = null;
-      publish(nextStyle, true, pendingFrameTasks() === 0);
+      publish(nextStyle, true, pendingFrameTasks() === 0 || isSettlingAnimation());
       return;
     }
     const prevAnimation = pendingStart !== null && pendingStart.animation === running ? null : running;

@@ -261,7 +261,10 @@ function driveAnimation<Value>(
       startPending = undefined;
     }
     const prevValue = mutable._value;
+    const stepFlag = animation as unknown as { __stepCompleted?: boolean };
+    stepFlag.__stepCompleted = false;
     const finished = animation.onFrame(animation, timestamp);
+    const syncPoint = finished || Boolean(stepFlag.__stepCompleted);
     mutable._value = animation.current as Value;
     syncWriteToNative(mutable);
     if (finished) {
@@ -272,18 +275,18 @@ function driveAnimation<Value>(
       animation.callback?.(true, animation.current as never);
     }
     if (
-      finished ||
+      syncPoint ||
       !Object.is(prevValue, mutable._value) ||
       (typeof mutable._value === 'object' && mutable._value !== null)
     ) {
-      if (finished) {
+      if (syncPoint) {
         settlingAnimationDepth += 1;
       }
       try {
         notifyListeners(mutable);
         emitWrite(mutable);
       } finally {
-        if (finished) {
+        if (syncPoint) {
           settlingAnimationDepth -= 1;
         }
       }
