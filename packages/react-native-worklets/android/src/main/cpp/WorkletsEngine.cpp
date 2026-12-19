@@ -888,6 +888,111 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
             return jsi::Value::undefined();
           }));
 
+  static std::atomic<int32_t> sNextWsId{1};
+  global.setProperty(
+      runtime, "__workletsWsOpen",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "__workletsWsOpen"), 3,
+          [weak, runtimeId](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args,
+                            size_t count) {
+            if (count < 3 || !args[0].isString() || !args[2].isObject() ||
+                !args[2].getObject(rt).isFunction(rt)) {
+              return jsi::Value(0);
+            }
+            const std::string url = args[0].getString(rt).utf8(rt);
+            const std::string protocols = args[1].isString() ? args[1].getString(rt).utf8(rt) : "";
+            auto callback = std::make_shared<jsi::Function>(args[2].getObject(rt).getFunction(rt));
+            const int32_t wsId = sNextWsId.fetch_add(1, std::memory_order_acq_rel);
+            android::JavaBridge::shared().registerWsHandler(
+                wsId, [weak, runtimeId, callback](int32_t kind, int32_t code,
+                                                  const std::string& text,
+                                                  const std::vector<uint8_t>& binary) {
+                  const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+                  if (engine == nullptr) {
+                    return;
+                  }
+                  (void)engine->postToRuntime(
+                      runtimeId, [callback, kind, code, text, binary](jsi::Runtime& target) {
+                        jsi::Object ev(target);
+                        ev.setProperty(target, "kind", jsi::Value(kind));
+                        ev.setProperty(target, "code", jsi::Value(code));
+                        ev.setProperty(target, "text", jsi::String::createFromUtf8(target, text));
+                        if (kind == 2) {
+                          const jsi::Function abCtor =
+                              target.global().getPropertyAsFunction(target, "ArrayBuffer");
+                          jsi::Value abVal = abCtor.callAsConstructor(
+                              target, jsi::Value(static_cast<double>(binary.size())));
+                          if (abVal.isObject() && abVal.getObject(target).isArrayBuffer(target)) {
+                            jsi::ArrayBuffer ab = abVal.getObject(target).getArrayBuffer(target);
+                            if (!binary.empty()) {
+                              std::memcpy(ab.data(target), binary.data(), binary.size());
+                            }
+                            ev.setProperty(target, "binary", std::move(abVal));
+                          }
+                        }
+                        const jsi::Value evVal(std::move(ev));
+                        (void)callback->call(target, &evVal, static_cast<size_t>(1));
+                        (void)target.drainMicrotasks();
+                      });
+                });
+            android::JavaBridge::shared().wsConnect(wsId, url, protocols);
+            return jsi::Value(wsId);
+          }));
+  global.setProperty(
+      runtime, "__workletsWsSend",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "__workletsWsSend"), 2,
+          [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            if (count < 2 || !args[0].isNumber()) {
+              return jsi::Value(false);
+            }
+            const int32_t wsId = static_cast<int32_t>(args[0].getNumber());
+            if (args[1].isString()) {
+              return jsi::Value(
+                  android::JavaBridge::shared().wsSendText(wsId, args[1].getString(rt).utf8(rt)));
+            }
+            if (args[1].isObject()) {
+              jsi::Object obj = args[1].getObject(rt);
+              if (obj.isArrayBuffer(rt)) {
+                jsi::ArrayBuffer ab = obj.getArrayBuffer(rt);
+                const size_t n = ab.size(rt);
+                std::vector<uint8_t> bytes(n);
+                if (n > 0) {
+                  std::memcpy(bytes.data(), ab.data(rt), n);
+                }
+                return jsi::Value(android::JavaBridge::shared().wsSendBinary(wsId, bytes));
+              }
+              if (obj.isTypedArray(rt)) {
+                jsi::TypedArray ta = obj.getTypedArray(rt);
+                jsi::ArrayBuffer ab = ta.buffer(rt);
+                const size_t off = ta.byteOffset(rt);
+                const size_t len = ta.byteLength(rt);
+                std::vector<uint8_t> bytes(len);
+                if (len > 0) {
+                  std::memcpy(bytes.data(), ab.data(rt) + off, len);
+                }
+                return jsi::Value(android::JavaBridge::shared().wsSendBinary(wsId, bytes));
+              }
+            }
+            return jsi::Value(false);
+          }));
+  global.setProperty(
+      runtime, "__workletsWsClose",
+      jsi::Function::createFromHostFunction(
+          runtime, jsi::PropNameID::forAscii(runtime, "__workletsWsClose"), 3,
+          [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+            if (count < 1 || !args[0].isNumber()) {
+              return jsi::Value::undefined();
+            }
+            const int32_t wsId = static_cast<int32_t>(args[0].getNumber());
+            const int32_t code =
+                (count >= 2 && args[1].isNumber()) ? static_cast<int32_t>(args[1].getNumber()) : 1000;
+            const std::string reason =
+                (count >= 3 && args[2].isString()) ? args[2].getString(rt).utf8(rt) : "";
+            android::JavaBridge::shared().wsClose(wsId, code, reason);
+            return jsi::Value::undefined();
+          }));
+
   // Clean-room Web networking APIs for Worklet Runtimes in Bundle Mode.
   static constexpr const char* kNetworkingShim = R"JS(
 (function(g) {
@@ -1239,12 +1344,65 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
   function WebSocket(url, protocols) {
     this.url = String(url || '');
     this.protocol = '';
+    this.extensions = '';
+    this.bufferedAmount = 0;
+    this.binaryType = 'blob';
     this.readyState = 0;
     this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null;
+    this._listeners = {};
+    var protoHeader = Array.isArray(protocols) ? protocols.join(', ') : (protocols ? String(protocols) : '');
+    var self = this;
+    this._id = g.__workletsWsOpen(this.url, protoHeader, function(ev) {
+      if (ev.kind === 0) {
+        self.readyState = 1;
+        self.protocol = ev.text || '';
+        self._emit('open', { type: 'open' });
+      } else if (ev.kind === 1) {
+        self._emit('message', { type: 'message', data: ev.text });
+      } else if (ev.kind === 2) {
+        var data = self.binaryType === 'arraybuffer' ? (ev.binary || new ArrayBuffer(0)) : new Blob([ev.binary || new ArrayBuffer(0)]);
+        self._emit('message', { type: 'message', data: data });
+      } else if (ev.kind === 3) {
+        self._emit('error', { type: 'error', message: ev.text || 'WebSocket error' });
+      } else if (ev.kind === 4) {
+        if (self.readyState === 3) return;
+        self.readyState = 3;
+        self._emit('close', { type: 'close', code: ev.code || 1000, reason: ev.text || '', wasClean: (ev.code || 1000) === 1000 });
+      }
+    });
   }
   WebSocket.CONNECTING = 0; WebSocket.OPEN = 1; WebSocket.CLOSING = 2; WebSocket.CLOSED = 3;
-  WebSocket.prototype.send = function() {};
-  WebSocket.prototype.close = function() { this.readyState = 3; };
+  WebSocket.prototype.CONNECTING = 0; WebSocket.prototype.OPEN = 1; WebSocket.prototype.CLOSING = 2; WebSocket.prototype.CLOSED = 3;
+  WebSocket.prototype.addEventListener = function(type, fn) {
+    if (typeof fn !== 'function') return;
+    if (!this._listeners[type]) this._listeners[type] = [];
+    this._listeners[type].push(fn);
+  };
+  WebSocket.prototype.removeEventListener = function(type, fn) {
+    if (!this._listeners[type]) return;
+    this._listeners[type] = this._listeners[type].filter(function(f) { return f !== fn; });
+  };
+  WebSocket.prototype._emit = function(type, ev) {
+    var h = this['on' + type];
+    if (typeof h === 'function') h.call(this, ev);
+    var ls = this._listeners[type];
+    if (ls) for (var i = 0; i < ls.length; i++) ls[i].call(this, ev);
+  };
+  WebSocket.prototype.send = function(data) {
+    if (this.readyState !== 1) throw new Error('WebSocket is not open');
+    if (data instanceof Blob) {
+      g.__workletsWsSend(this._id, data._bytes);
+    } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+      g.__workletsWsSend(this._id, data);
+    } else {
+      g.__workletsWsSend(this._id, String(data));
+    }
+  };
+  WebSocket.prototype.close = function(code, reason) {
+    if (this.readyState === 2 || this.readyState === 3) return;
+    this.readyState = 2;
+    g.__workletsWsClose(this._id, code !== undefined ? Number(code) : 1000, reason !== undefined ? String(reason) : '');
+  };
 
   function FormData() {
     this._parts = [];

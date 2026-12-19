@@ -162,6 +162,28 @@ extern "C" __attribute__((visibility("default"))) void rnworklets_with_ui_runtim
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_reanimatedrewrite_worklets_WorkletsHttp_nativeOnWsEvent(
+    JNIEnv* env, jclass, jint id, jint kind, jint code, jstring text, jbyteArray binary) {
+  std::string textStr;
+  if (text != nullptr) {
+    const char* chars = env->GetStringUTFChars(text, nullptr);
+    if (chars != nullptr) {
+      textStr.assign(chars);
+      env->ReleaseStringUTFChars(text, chars);
+    }
+  }
+  std::vector<uint8_t> bin;
+  if (binary != nullptr) {
+    const jsize len = env->GetArrayLength(binary);
+    if (len > 0) {
+      bin.resize(static_cast<size_t>(len));
+      env->GetByteArrayRegion(binary, 0, len, reinterpret_cast<jbyte*>(bin.data()));
+    }
+  }
+  android::JavaBridge::shared().dispatchWsEvent(id, kind, code, textStr, bin);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeDrainMainQueue(JNIEnv*, jclass) {
   const std::shared_ptr<WorkletsEngine> engine = liveEngine();
   if (engine == nullptr) {

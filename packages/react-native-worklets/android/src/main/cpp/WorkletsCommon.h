@@ -19,7 +19,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace rnw {
@@ -127,6 +130,22 @@ class JavaBridge {
                            const std::string& headersJson,
                            const std::vector<uint8_t>& body);
 
+  using WsEventHandler = std::function<void(int32_t kind,
+                                            int32_t code,
+                                            const std::string& text,
+                                            const std::vector<uint8_t>& binary)>;
+  void registerWsHandler(int32_t id, WsEventHandler handler);
+  void unregisterWsHandler(int32_t id);
+  void dispatchWsEvent(int32_t id,
+                       int32_t kind,
+                       int32_t code,
+                       const std::string& text,
+                       const std::vector<uint8_t>& binary);
+  void wsConnect(int32_t id, const std::string& url, const std::string& protocols);
+  bool wsSendText(int32_t id, const std::string& text);
+  bool wsSendBinary(int32_t id, const std::vector<uint8_t>& data);
+  void wsClose(int32_t id, int32_t code, const std::string& reason);
+
   // The JavaVM, for JNI entry points that need to attach explicitly.
   [[nodiscard]] JavaVM* vm() const noexcept { return vm_; }
 
@@ -145,6 +164,12 @@ class JavaBridge {
   jmethodID postToJs_{nullptr};
   jmethodID readBundleAsset_{nullptr};
   jmethodID httpRequest_{nullptr};
+  jmethodID wsConnect_{nullptr};
+  jmethodID wsSendText_{nullptr};
+  jmethodID wsSendBinary_{nullptr};
+  jmethodID wsClose_{nullptr};
+  std::mutex wsHandlersMu_;
+  std::unordered_map<int32_t, WsEventHandler> wsHandlers_;
 };
 
 // --- thread identity --------------------------------------------------------

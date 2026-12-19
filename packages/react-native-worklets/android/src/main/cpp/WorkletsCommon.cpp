@@ -106,6 +106,14 @@ void JavaBridge::initialize(JavaVM* vm, jclass moduleClass) {
       httpRequest_ = environment->GetStaticMethodID(
           httpClass_, "httpRequest",
           "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)[Ljava/lang/Object;");
+      wsConnect_ = environment->GetStaticMethodID(
+          httpClass_, "wsConnect", "(ILjava/lang/String;Ljava/lang/String;)V");
+      wsSendText_ = environment->GetStaticMethodID(
+          httpClass_, "wsSendText", "(ILjava/lang/String;)Z");
+      wsSendBinary_ = environment->GetStaticMethodID(
+          httpClass_, "wsSendBinary", "(I[B)Z");
+      wsClose_ = environment->GetStaticMethodID(
+          httpClass_, "wsClose", "(IILjava/lang/String;)V");
     }
   } else {
     environment->ExceptionClear();
@@ -290,6 +298,117 @@ JavaBridge::HttpResponse JavaBridge::httpRequest(const std::string& method,
   resp.error = readStr(5);
   environment->DeleteLocalRef(resultArr);
   return resp;
+}
+
+void JavaBridge::registerWsHandler(int32_t id, WsEventHandler handler) {
+  std::lock_guard<std::mutex> guard(wsHandlersMu_);
+  wsHandlers_[id] = std::move(handler);
+}
+
+void JavaBridge::unregisterWsHandler(int32_t id) {
+  std::lock_guard<std::mutex> guard(wsHandlersMu_);
+  wsHandlers_.erase(id);
+}
+
+void JavaBridge::dispatchWsEvent(int32_t id,
+                                 int32_t kind,
+                                 int32_t code,
+                                 const std::string& text,
+                                 const std::vector<uint8_t>& binary) {
+  WsEventHandler handler;
+  {
+    std::lock_guard<std::mutex> guard(wsHandlersMu_);
+    const auto it = wsHandlers_.find(id);
+    if (it == wsHandlers_.end()) {
+      return;
+    }
+    handler = it->second;
+    if (kind == 4) {
+      wsHandlers_.erase(it);
+    }
+  }
+  if (handler) {
+    handler(kind, code, text, binary);
+  }
+}
+
+void JavaBridge::wsConnect(int32_t id, const std::string& url, const std::string& protocols) {
+  if (httpClass_ == nullptr || wsConnect_ == nullptr) {
+    return;
+  }
+  JNIEnv* environment = env();
+  if (environment == nullptr) {
+    return;
+  }
+  jstring jUrl = environment->NewStringUTF(url.c_str());
+  jstring jProto = environment->NewStringUTF(protocols.c_str());
+  environment->CallStaticVoidMethod(httpClass_, wsConnect_, static_cast<jint>(id), jUrl, jProto);
+  if (environment->ExceptionCheck()) {
+    environment->ExceptionClear();
+  }
+  environment->DeleteLocalRef(jUrl);
+  environment->DeleteLocalRef(jProto);
+}
+
+bool JavaBridge::wsSendText(int32_t id, const std::string& text) {
+  if (httpClass_ == nullptr || wsSendText_ == nullptr) {
+    return false;
+  }
+  JNIEnv* environment = env();
+  if (environment == nullptr) {
+    return false;
+  }
+  jstring jText = environment->NewStringUTF(text.c_str());
+  const jboolean ok =
+      environment->CallStaticBooleanMethod(httpClass_, wsSendText_, static_cast<jint>(id), jText);
+  if (environment->ExceptionCheck()) {
+    environment->ExceptionClear();
+    environment->DeleteLocalRef(jText);
+    return false;
+  }
+  environment->DeleteLocalRef(jText);
+  return ok == JNI_TRUE;
+}
+
+bool JavaBridge::wsSendBinary(int32_t id, const std::vector<uint8_t>& data) {
+  if (httpClass_ == nullptr || wsSendBinary_ == nullptr) {
+    return false;
+  }
+  JNIEnv* environment = env();
+  if (environment == nullptr) {
+    return false;
+  }
+  jbyteArray jBytes = environment->NewByteArray(static_cast<jsize>(data.size()));
+  if (!data.empty()) {
+    environment->SetByteArrayRegion(jBytes, 0, static_cast<jsize>(data.size()),
+                                    reinterpret_cast<const jbyte*>(data.data()));
+  }
+  const jboolean ok = environment->CallStaticBooleanMethod(
+      httpClass_, wsSendBinary_, static_cast<jint>(id), jBytes);
+  if (environment->ExceptionCheck()) {
+    environment->ExceptionClear();
+    environment->DeleteLocalRef(jBytes);
+    return false;
+  }
+  environment->DeleteLocalRef(jBytes);
+  return ok == JNI_TRUE;
+}
+
+void JavaBridge::wsClose(int32_t id, int32_t code, const std::string& reason) {
+  if (httpClass_ == nullptr || wsClose_ == nullptr) {
+    return;
+  }
+  JNIEnv* environment = env();
+  if (environment == nullptr) {
+    return;
+  }
+  jstring jReason = environment->NewStringUTF(reason.c_str());
+  environment->CallStaticVoidMethod(httpClass_, wsClose_, static_cast<jint>(id),
+                                    static_cast<jint>(code), jReason);
+  if (environment->ExceptionCheck()) {
+    environment->ExceptionClear();
+  }
+  environment->DeleteLocalRef(jReason);
 }
 
 std::string currentThreadName() {

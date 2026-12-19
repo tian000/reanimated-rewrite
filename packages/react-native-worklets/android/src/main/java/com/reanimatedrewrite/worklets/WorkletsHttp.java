@@ -8,6 +8,14 @@ import java.net.URL;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
 import org.json.JSONObject;
 
 /**
@@ -19,6 +27,88 @@ import org.json.JSONObject;
 public final class WorkletsHttp {
   private static final int CONNECT_TIMEOUT_MS = 15000;
   private static final int READ_TIMEOUT_MS = 30000;
+
+  private static final OkHttpClient WS_CLIENT =
+      new OkHttpClient.Builder()
+          .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+          .readTimeout(0, TimeUnit.MILLISECONDS)
+          .build();
+  private static final ConcurrentHashMap<Integer, WebSocket> WS_MAP = new ConcurrentHashMap<>();
+
+  // Event kinds matching native WorkletsEngine WebSocket dispatch:
+  // 0 = open, 1 = text message, 2 = binary message, 3 = error, 4 = close
+  private static native void nativeOnWsEvent(
+      int id, int kind, int code, String text, byte[] binary);
+
+  public static void wsConnect(final int id, String url, String protocolsHeader) {
+    try {
+      Request.Builder req = new Request.Builder().url(url);
+      if (protocolsHeader != null && !protocolsHeader.isEmpty()) {
+        req.header("Sec-WebSocket-Protocol", protocolsHeader);
+      }
+      WebSocket ws =
+          WS_CLIENT.newWebSocket(
+              req.build(),
+              new WebSocketListener() {
+                @Override
+                public void onOpen(WebSocket webSocket, Response response) {
+                  String proto = response.header("Sec-WebSocket-Protocol", "");
+                  nativeOnWsEvent(id, 0, 0, proto != null ? proto : "", null);
+                }
+
+                @Override
+                public void onMessage(WebSocket webSocket, String text) {
+                  nativeOnWsEvent(id, 1, 0, text != null ? text : "", null);
+                }
+
+                @Override
+                public void onMessage(WebSocket webSocket, ByteString bytes) {
+                  nativeOnWsEvent(id, 2, 0, "", bytes != null ? bytes.toByteArray() : new byte[0]);
+                }
+
+                @Override
+                public void onClosing(WebSocket webSocket, int code, String reason) {
+                  webSocket.close(code, reason);
+                }
+
+                @Override
+                public void onClosed(WebSocket webSocket, int code, String reason) {
+                  WS_MAP.remove(id);
+                  nativeOnWsEvent(id, 4, code, reason != null ? reason : "", null);
+                }
+
+                @Override
+                public void onFailure(WebSocket webSocket, Throwable t, Response response) {
+                  WS_MAP.remove(id);
+                  String msg = t != null && t.getMessage() != null ? t.getMessage() : "WebSocket failure";
+                  nativeOnWsEvent(id, 3, 1006, msg, null);
+                  nativeOnWsEvent(id, 4, 1006, msg, null);
+                }
+              });
+      WS_MAP.put(id, ws);
+    } catch (Throwable error) {
+      String msg = error.getMessage() != null ? error.getMessage() : error.toString();
+      nativeOnWsEvent(id, 3, 1006, msg, null);
+      nativeOnWsEvent(id, 4, 1006, msg, null);
+    }
+  }
+
+  public static boolean wsSendText(int id, String text) {
+    WebSocket ws = WS_MAP.get(id);
+    return ws != null && ws.send(text != null ? text : "");
+  }
+
+  public static boolean wsSendBinary(int id, byte[] data) {
+    WebSocket ws = WS_MAP.get(id);
+    return ws != null && ws.send(ByteString.of(data != null ? data : new byte[0]));
+  }
+
+  public static void wsClose(int id, int code, String reason) {
+    WebSocket ws = WS_MAP.remove(id);
+    if (ws != null) {
+      ws.close(code > 0 ? code : 1000, reason != null ? reason : "");
+    }
+  }
 
   private WorkletsHttp() {}
 
