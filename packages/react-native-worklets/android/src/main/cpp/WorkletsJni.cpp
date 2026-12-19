@@ -184,6 +184,16 @@ Java_com_reanimatedrewrite_worklets_WorkletsHttp_nativeOnWsEvent(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeSetUiPaused(
+    JNIEnv*, jclass, jboolean paused) {
+  const std::shared_ptr<WorkletsEngine> engine = liveEngine();
+  if (engine == nullptr) {
+    return;
+  }
+  engine->setUiPaused(paused == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_reanimatedrewrite_worklets_WorkletsModule_nativeDrainMainQueue(JNIEnv*, jclass) {
   const std::shared_ptr<WorkletsEngine> engine = liveEngine();
   if (engine == nullptr) {

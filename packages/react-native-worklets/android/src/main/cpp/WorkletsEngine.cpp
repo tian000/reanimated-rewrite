@@ -733,9 +733,16 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
       extraArgs->emplace_back(rt, args[i]);
     }
     const uint32_t handle = scheduler->nextHandle.fetch_add(1, std::memory_order_acq_rel);
+    bool inUiFrame = false;
+    if (runtimeId == kUiRuntimeId) {
+      if (RuntimeContext* ctx = engine->contextOf(kUiRuntimeId)) {
+        inUiFrame = ctx->frameTimestampMs.load(std::memory_order_acquire) > 0.0;
+      }
+    }
     const uint32_t effectiveDelayMs =
-        (runtimeId == kUiRuntimeId && delayMs == 0 && frameNotifyArmed->load(std::memory_order_acquire))
-            ? 18u
+        (runtimeId == kUiRuntimeId && delayMs == 0)
+            ? (inUiFrame ? 20u
+                         : (frameNotifyArmed->load(std::memory_order_acquire) ? 17u : 0u))
             : delayMs;
     const uint32_t delayUs = effectiveDelayMs * 1000u;
     {
@@ -3200,6 +3207,16 @@ void WorkletsEngine::withUiRuntime(void (*fn)(jsi::Runtime&, void*), void* ctx) 
     return;
   }
   ui_->withGuardedRuntime(fn, ctx);
+}
+
+void WorkletsEngine::setUiPaused(bool paused) {
+  if (ui_ != nullptr) {
+    ui_->setPaused(paused);
+  }
+}
+
+bool WorkletsEngine::isUiPaused() const noexcept {
+  return ui_ != nullptr && ui_->paused();
 }
 
 void WorkletsEngine::runRnJob(RnJob& job) {

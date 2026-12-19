@@ -283,8 +283,24 @@ bool UiRuntimeHost::postFrameFinalizer(std::function<void(jsi::Runtime&)> callba
   return true;
 }
 
+void UiRuntimeHost::setPaused(bool paused) {
+  const bool wasPaused = paused_.exchange(paused, std::memory_order_acq_rel);
+  if (wasPaused && !paused && running_.load(std::memory_order_acquire)) {
+    if (runLoop_.queuedFrameCallbacks() > 0 || runLoop_.queuedFrameFinalizers() > 0) {
+      if (!armChoreographerFrame()) {
+        wakeMainLooper();
+      }
+    } else {
+      wakeMainLooper();
+    }
+  }
+}
+
 void UiRuntimeHost::drain(bool frameDue) {
   if (!running_.load(std::memory_order_acquire) || guarded_ == nullptr) {
+    return;
+  }
+  if (paused_.load(std::memory_order_acquire)) {
     return;
   }
   reanimated_core::GuardedRuntime::Access access = guarded_->acquire();

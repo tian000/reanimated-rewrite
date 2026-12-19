@@ -155,6 +155,10 @@ class UiRuntimeHost final : public reanimated_core::FrameRequester {
 
   [[nodiscard]] RuntimeContext& context() noexcept { return context_; }
   [[nodiscard]] bool running() const noexcept { return running_.load(std::memory_order_acquire); }
+  // Pause/resume UI frame & timer execution when host is backgrounded with no
+  // active Headless JS tasks.
+  void setPaused(bool paused);
+  [[nodiscard]] bool paused() const noexcept { return paused_.load(std::memory_order_acquire); }
   [[nodiscard]] bool onMainThread() const noexcept;
   [[nodiscard]] reanimated_core::RunLoop& runLoop() noexcept { return runLoop_; }
   [[nodiscard]] facebook::jsi::Runtime* activeRuntime() const noexcept { return activeRuntime_; }
@@ -188,6 +192,7 @@ class UiRuntimeHost final : public reanimated_core::FrameRequester {
   reanimated_core::RunLoop runLoop_{reanimated_core::kMaxRunLoopEvents};
   RuntimeContext context_;
   std::atomic<bool> running_{false};
+  std::atomic<bool> paused_{false};
   std::atomic<bool> frameArmed_{false};
   std::atomic<uint64_t> executedJobs_{0};
   // Set while this thread owns the guarded runtime, so a queued task can reach it

@@ -263,6 +263,8 @@ class WorkletsEngine final : public CodecHost,
   void drainJsQueue();
   [[nodiscard]] bool drainMainQueue();
   void withUiRuntime(void (*fn)(facebook::jsi::Runtime&, void*), void* ctx);
+  void setUiPaused(bool paused);
+  [[nodiscard]] bool isUiPaused() const noexcept;
 
   // Invoked by a worker thread once its runtime exists and is owned.
   void prepareWorkerRuntimeFromRuntime(facebook::jsi::Runtime& runtime,

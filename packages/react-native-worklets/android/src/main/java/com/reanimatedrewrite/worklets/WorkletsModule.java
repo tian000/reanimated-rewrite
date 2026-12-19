@@ -4,9 +4,12 @@ import android.os.Handler;
 import android.os.Looper;
 import androidx.annotation.NonNull;
 import com.facebook.react.bridge.JavaScriptContextHolder;
+import com.facebook.react.bridge.LifecycleEventListener;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
+import com.facebook.react.jstasks.HeadlessJsTaskContext;
+import com.facebook.react.jstasks.HeadlessJsTaskEventListener;
 import com.facebook.react.module.annotations.ReactModule;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -31,7 +34,8 @@ import java.util.concurrent.TimeUnit;
  * time, and the hops only post.
  */
 @ReactModule(name = WorkletsModule.NAME)
-public class WorkletsModule extends NativeWorkletsModuleSpec {
+public class WorkletsModule extends NativeWorkletsModuleSpec
+    implements LifecycleEventListener, HeadlessJsTaskEventListener {
   public static final String NAME = "WorkletsModule";
 
   /** How long the JS thread waits for the main thread to create the UI runtime. */
@@ -47,9 +51,57 @@ public class WorkletsModule extends NativeWorkletsModuleSpec {
   /** The native engine handle of this JS context, or 0 when not installed. */
   private volatile long mEngineHandle = 0L;
 
+  private volatile boolean mHostPaused = false;
+  private final java.util.concurrent.atomic.AtomicInteger mActiveHeadlessTasks =
+      new java.util.concurrent.atomic.AtomicInteger(0);
+
+  private void updateUiPausedState() {
+    boolean shouldPause = mHostPaused && mActiveHeadlessTasks.get() <= 0;
+    if (sLibraryLoaded) {
+      nativeSetUiPaused(shouldPause);
+    }
+  }
+
+  @Override
+  public void onHostResume() {
+    mHostPaused = false;
+    updateUiPausedState();
+  }
+
+  @Override
+  public void onHostPause() {
+    mHostPaused = true;
+    updateUiPausedState();
+  }
+
+  @Override
+  public void onHostDestroy() {
+    mHostPaused = true;
+    updateUiPausedState();
+  }
+
+  @Override
+  public void onHeadlessJsTaskStart(int taskId) {
+    mActiveHeadlessTasks.incrementAndGet();
+    updateUiPausedState();
+  }
+
+  @Override
+  public void onHeadlessJsTaskFinish(int taskId) {
+    mActiveHeadlessTasks.updateAndGet(v -> Math.max(0, v - 1));
+    updateUiPausedState();
+  }
+
+  private static native void nativeSetUiPaused(boolean paused);
+
   public WorkletsModule(ReactApplicationContext reactContext) {
     super(reactContext);
     sReactContext = reactContext;
+    reactContext.addLifecycleEventListener(this);
+    try {
+      HeadlessJsTaskContext.getInstance(reactContext).addTaskEventListener(this);
+    } catch (RuntimeException ignored) {
+    }
     // A TurboModule is constructed on the JS thread when the runtime asks the
     // registry for it, which is the one moment the proxy can be installed before
     // the JS layer reads `globalThis.__workletsModuleProxy`. A constructor must not
