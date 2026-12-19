@@ -159,7 +159,7 @@ function createStyleUpdater<Style extends StyleProps>(
         value as Record<string, unknown>
       )[key];
     }
-    if (!IS_JEST && nextKeys.size > 0) {
+    if (!IS_JEST && running !== null && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
         const descriptors = (
