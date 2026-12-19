@@ -1471,7 +1471,7 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForFunction(
   // reliable marker of a worklet at run time.
   const jsi::Value hashValue = function.getProperty(runtime, "__workletHash");
   const jsi::Value initValue = function.getProperty(runtime, "__initData");
-  if (hashValue.isNumber() && initValue.isObject()) {
+  if (hashValue.isNumber() && (initValue.isObject() || bundleModeEnabled_)) {
     std::shared_ptr<NativeSerializable> worklet =
         mintWorklet(context, function, false);
     if (worklet != nullptr) {

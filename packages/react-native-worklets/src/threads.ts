@@ -39,9 +39,9 @@ function reportScheduledFailure(error: unknown): void {
  * The callback runs asynchronously and never returns a value; a callback that
  * throws is reported and does not stop the rest of its batch.
  */
-export function scheduleOnUI<Args extends unknown[], ReturnValue>(
+function scheduleOnUIFromRN<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
-  ...args: Args
+  args: Args
 ): void {
   assertCanReachUIRuntime('scheduleOnUI');
   const stack = captureScheduleStack();
@@ -50,6 +50,52 @@ export function scheduleOnUI<Args extends unknown[], ReturnValue>(
     createSerializableArray(args),
     stack === undefined ? undefined : [stack]
   );
+}
+
+function runOnUISyncFromRN<Args extends unknown[], ReturnValue>(
+  worklet: (...args: Args) => ReturnValue,
+  args: Args
+): ReturnValue {
+  assertCanReachUIRuntime('runOnUISync');
+  const onUI = (): ReturnValue => {
+    'worklet';
+    return worklet(...args);
+  };
+  return WorkletsModule.runOnUISync(
+    createSerializable(onUI),
+    captureScheduleStack()
+  ) as ReturnValue;
+}
+
+(
+  globalThis as unknown as {
+    __workletsScheduleOnUIRN?: typeof scheduleOnUIFromRN;
+    __workletsRunOnUISyncRN?: typeof runOnUISyncFromRN;
+  }
+).__workletsScheduleOnUIRN = scheduleOnUIFromRN;
+(
+  globalThis as unknown as {
+    __workletsRunOnUISyncRN?: typeof runOnUISyncFromRN;
+  }
+).__workletsRunOnUISyncRN = runOnUISyncFromRN;
+
+export function scheduleOnUI<Args extends unknown[], ReturnValue>(
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __workletsModuleProxy?: {
+      scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
+    };
+    __workletsScheduleOnUIRN?: (fn: (...a: Args) => ReturnValue, a: Args) => void;
+  };
+  if (g._WORKLET === true) {
+    g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(2, worklet, args);
+    return;
+  }
+  g.__workletsScheduleOnUIRN!(worklet, args);
 }
 
 /**
@@ -70,15 +116,18 @@ export function runOnUISync<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
   ...args: Args
 ): ReturnValue {
-  assertCanReachUIRuntime('runOnUISync');
-  const onUI = (): ReturnValue => {
-    'worklet';
-    return worklet(...args);
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __workletsModuleProxy?: {
+      runOnRuntimeSyncWithId?: (id: number, fn: unknown, args?: unknown[]) => unknown;
+    };
+    __workletsRunOnUISyncRN?: (fn: (...a: Args) => ReturnValue, a: Args) => ReturnValue;
   };
-  return WorkletsModule.runOnUISync(
-    createSerializable(onUI),
-    captureScheduleStack()
-  ) as ReturnValue;
+  if (g._WORKLET === true) {
+    return g.__workletsModuleProxy!.runOnRuntimeSyncWithId!(2, worklet, args) as ReturnValue;
+  }
+  return g.__workletsRunOnUISyncRN!(worklet, args);
 }
 
 /**
