@@ -206,6 +206,8 @@ void WorkletsEngine::installRuntimeGlobals(RuntimeContext& context,
   jsi::Object global = runtime.global();
   // The three globals the JS layer reads before it does anything else.
   global.setProperty(runtime, "_WORKLET", jsi::Value(true));
+  global.setProperty(runtime, "_WORKLET_RUNTIME_ID",
+                     jsi::Value(static_cast<double>(context.runtimeId)));
   global.setProperty(runtime, "__RUNTIME_KIND",
                      jsi::Value(static_cast<double>(isUiRuntime ? kUiRuntimeId
                                                                 : kWorkerRuntimeKind)));
@@ -3171,14 +3173,60 @@ bool WorkletsEngine::scheduleOnRuntime(RuntimeContext& caller,
 
 jsi::Value WorkletsEngine::runOnRuntimeSync(RuntimeContext& caller,
                                             uint32_t runtimeId,
-                                            const jsi::Value& worklet) {
-  if (runtimeId == kUiRuntimeId) {
-    return runOnUISync(caller, worklet);
-  }
+                                            const jsi::Value& worklet,
+                                            const jsi::Value& args) {
   jsi::Runtime& callerRuntime = *caller.runtime;
-  const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
+  std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
+  if (payload == nullptr && worklet.isObject()) {
+    const jsi::Object obj = worklet.getObject(callerRuntime);
+    if (obj.hasProperty(callerRuntime, "__workletHash")) {
+      payload = mintWorklet(caller, obj, false);
+    }
+  }
   if (payload == nullptr) {
     throw jsi::JSError(callerRuntime, "runOnRuntimeSync: the worklet is not a serializable");
+  }
+  std::shared_ptr<const reanimated_core::Frame> argsFrame;
+  if (args.isObject() && args.getObject(callerRuntime).isArray(callerRuntime)) {
+    argsFrame = codec_.encode(caller, args);
+  }
+  if (caller.runtimeId == runtimeId) {
+    return callSerializable(caller, payload, argsFrame);
+  }
+  if (runtimeId == kUiRuntimeId) {
+    if (argsFrame == nullptr && resolveReference(caller, worklet) != nullptr) {
+      return runOnUISync(caller, worklet);
+    }
+    if (ui_ == nullptr || !ui_->running()) {
+      throw jsi::JSError(callerRuntime, "the UI runtime is not running");
+    }
+    const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+    const SyncOutcome uiOutcome = ui_->runSync([self, payload, argsFrame](jsi::Runtime& runtime,
+                                                                          SyncOutcome& result) {
+      RuntimeContext* context = self->contextOf(kUiRuntimeId);
+      if (context == nullptr || context->runtime != &runtime) {
+        result.error = "the UI runtime is gone";
+        return;
+      }
+      const jsi::Value value = self->callSerializable(*context, payload, argsFrame);
+      (void)runtime.drainMicrotasks();
+      result.frame = self->codec_.encode(*context, value);
+      result.ok = result.frame != nullptr;
+      if (!result.ok) {
+        result.error = "could not encode the result";
+      }
+    });
+    if (!uiOutcome.ok || uiOutcome.frame == nullptr) {
+      throw jsi::JSError(
+          callerRuntime,
+          uiOutcome.error.empty() ? std::string("runOnUISync failed") : uiOutcome.error);
+    }
+    bool decoded = false;
+    jsi::Value uiValue = codec_.decode(caller, *uiOutcome.frame, decoded);
+    if (!decoded) {
+      throw jsi::JSError(callerRuntime, "could not decode the return value of runOnUISync");
+    }
+    return uiValue;
   }
   std::shared_ptr<WorkerRuntimeHost> host;
   {
@@ -3196,32 +3244,33 @@ jsi::Value WorkletsEngine::runOnRuntimeSync(RuntimeContext& caller,
                            " does not exist");
   }
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
-  const SyncOutcome outcome = host->runSync([self, payload, runtimeId](jsi::Runtime& runtime,
-                                                                      SyncOutcome& result) {
-    RuntimeContext* context = self->contextOf(runtimeId);
-    if (context == nullptr || context->runtime != &runtime) {
-      result.error = "the Worklet Runtime went away";
-      return;
-    }
-    static thread_local uint32_t sWorkerSyncDepth = 0;
-    struct DepthGuard {
-      uint32_t& d;
-      explicit DepthGuard(uint32_t& ref) : d(ref) { d += 1; }
-      ~DepthGuard() { d -= 1; }
-    } depthGuard(sWorkerSyncDepth);
-    if (sWorkerSyncDepth == 1) {
-      context->rootTaskId.fetch_add(1, std::memory_order_acq_rel);
-    }
-    const jsi::Value value = self->callSerializable(*context, payload, nullptr);
-    if (sWorkerSyncDepth == 1) {
-      (void)runtime.drainMicrotasks();
-    }
-    result.frame = self->codec_.encode(*context, value);
-    result.ok = result.frame != nullptr;
-    if (!result.ok) {
-      result.error = "could not encode the result";
-    }
-  });
+  const SyncOutcome outcome =
+      host->runSync([self, payload, runtimeId, argsFrame](jsi::Runtime& runtime,
+                                                          SyncOutcome& result) {
+        RuntimeContext* context = self->contextOf(runtimeId);
+        if (context == nullptr || context->runtime != &runtime) {
+          result.error = "the Worklet Runtime went away";
+          return;
+        }
+        static thread_local uint32_t sWorkerSyncDepth = 0;
+        struct DepthGuard {
+          uint32_t& d;
+          explicit DepthGuard(uint32_t& ref) : d(ref) { d += 1; }
+          ~DepthGuard() { d -= 1; }
+        } depthGuard(sWorkerSyncDepth);
+        if (sWorkerSyncDepth == 1) {
+          context->rootTaskId.fetch_add(1, std::memory_order_acq_rel);
+        }
+        const jsi::Value value = self->callSerializable(*context, payload, argsFrame);
+        if (sWorkerSyncDepth == 1) {
+          (void)runtime.drainMicrotasks();
+        }
+        result.frame = self->codec_.encode(*context, value);
+        result.ok = result.frame != nullptr;
+        if (!result.ok) {
+          result.error = "could not encode the result";
+        }
+      });
   if (!outcome.ok) {
     throw jsi::JSError(callerRuntime,
                        "runOnRuntimeSync failed: " + (outcome.error.empty() ? "unknown" : outcome.error));

@@ -218,9 +218,11 @@ class WorkletsEngine final : public CodecHost,
                          uint32_t runtimeId,
                          const facebook::jsi::Value& worklet,
                          const facebook::jsi::Value& args = facebook::jsi::Value::undefined());
-  facebook::jsi::Value runOnRuntimeSync(RuntimeContext& caller,
-                                        uint32_t runtimeId,
-                                        const facebook::jsi::Value& worklet);
+  facebook::jsi::Value runOnRuntimeSync(
+      RuntimeContext& caller,
+      uint32_t runtimeId,
+      const facebook::jsi::Value& worklet,
+      const facebook::jsi::Value& args = facebook::jsi::Value::undefined());
 
   // --- runtimes -------------------------------------------------------------
 

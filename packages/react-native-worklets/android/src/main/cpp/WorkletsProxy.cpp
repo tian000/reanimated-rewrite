@@ -577,7 +577,8 @@ jsi::Value dispatchScheduling(const EnginePtr& engine, RuntimeContext& context, 
           "[Worklets] runOnRuntimeSyncWithId: no worklet runtime found for id " +
               std::to_string(targetId));
     }
-    return engine->runOnRuntimeSync(context, targetId, argAt(runtime, args, count, 1));
+    const jsi::Value callArgs = count >= 3 ? argAt(runtime, args, count, 2) : jsi::Value::undefined();
+    return engine->runOnRuntimeSync(context, targetId, argAt(runtime, args, count, 1), callArgs);
   }
   if (name == "handlePromise") {
     // Settles a promise of this runtime: the resolve/reject may be a plain function

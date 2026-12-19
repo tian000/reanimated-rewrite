@@ -232,11 +232,10 @@ export function scheduleOnRuntimeWithId<Args extends unknown[], ReturnValue>(
   }
 }
 
-/** Runs a worklet on the given Worklet Runtime and returns its value. */
-export function runOnRuntimeSync<Args extends unknown[], ReturnValue>(
+function runOnRuntimeSyncFromRN<Args extends unknown[], ReturnValue>(
   workletRuntime: WorkletRuntime,
   worklet: (...args: Args) => ReturnValue,
-  ...args: Args
+  args: Args
 ): ReturnValue {
   const onRuntime = (): ReturnValue => {
     'worklet';
@@ -249,11 +248,10 @@ export function runOnRuntimeSync<Args extends unknown[], ReturnValue>(
   ) as ReturnValue;
 }
 
-/** Runs a worklet on the Worklet Runtime with the given id and returns its value. */
-export function runOnRuntimeSyncWithId<Args extends unknown[], ReturnValue>(
+function runOnRuntimeSyncWithIdFromRN<Args extends unknown[], ReturnValue>(
   runtimeId: number,
   worklet: (...args: Args) => ReturnValue,
-  ...args: Args
+  args: Args
 ): ReturnValue {
   const onRuntime = (): ReturnValue => {
     'worklet';
@@ -264,6 +262,78 @@ export function runOnRuntimeSyncWithId<Args extends unknown[], ReturnValue>(
     createSerializable(onRuntime, false),
     captureScheduleStack()
   ) as ReturnValue;
+}
+
+(
+  globalThis as unknown as {
+    __workletsRunOnRuntimeSyncRN?: typeof runOnRuntimeSyncFromRN;
+    __workletsRunOnRuntimeSyncWithIdRN?: typeof runOnRuntimeSyncWithIdFromRN;
+  }
+).__workletsRunOnRuntimeSyncRN = runOnRuntimeSyncFromRN;
+(
+  globalThis as unknown as {
+    __workletsRunOnRuntimeSyncWithIdRN?: typeof runOnRuntimeSyncWithIdFromRN;
+  }
+).__workletsRunOnRuntimeSyncWithIdRN = runOnRuntimeSyncWithIdFromRN;
+
+/** Runs a worklet on the given Worklet Runtime and returns its value. */
+export function runOnRuntimeSync<Args extends unknown[], ReturnValue>(
+  workletRuntime: WorkletRuntime,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): ReturnValue {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __workletsModuleProxy?: {
+      runOnRuntimeSyncWithId?: (id: number, fn: unknown, args?: unknown[]) => unknown;
+    };
+    __workletsRunOnRuntimeSyncRN?: (
+      rt: WorkletRuntime,
+      fn: (...a: Args) => ReturnValue,
+      a: Args
+    ) => ReturnValue;
+  };
+  if (g._WORKLET === true) {
+    const targetId = (workletRuntime as { runtimeId?: number })?.runtimeId;
+    if (typeof targetId !== 'number') {
+      throw new Error('[Worklets] Invalid Worklet Runtime.');
+    }
+    return g.__workletsModuleProxy!.runOnRuntimeSyncWithId!(
+      targetId,
+      worklet,
+      args
+    ) as ReturnValue;
+  }
+  return g.__workletsRunOnRuntimeSyncRN!(workletRuntime, worklet, args);
+}
+
+/** Runs a worklet on the Worklet Runtime with the given id and returns its value. */
+export function runOnRuntimeSyncWithId<Args extends unknown[], ReturnValue>(
+  runtimeId: number,
+  worklet: (...args: Args) => ReturnValue,
+  ...args: Args
+): ReturnValue {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __workletsModuleProxy?: {
+      runOnRuntimeSyncWithId?: (id: number, fn: unknown, args?: unknown[]) => unknown;
+    };
+    __workletsRunOnRuntimeSyncWithIdRN?: (
+      id: number,
+      fn: (...a: Args) => ReturnValue,
+      a: Args
+    ) => ReturnValue;
+  };
+  if (g._WORKLET === true) {
+    return g.__workletsModuleProxy!.runOnRuntimeSyncWithId!(
+      runtimeId,
+      worklet,
+      args
+    ) as ReturnValue;
+  }
+  return g.__workletsRunOnRuntimeSyncWithIdRN!(runtimeId, worklet, args);
 }
 
 function workletAsyncSettler(callId: number, ok: boolean, payload: unknown): void {
