@@ -403,178 +403,192 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
             return jsi::Value::undefined();
           }));
 
-  // Bounded timers (setImmediate / clearImmediate / setTimeout / clearTimeout /
-  // setInterval / clearInterval) sharing `activeTimers` for cancellation.
-  auto nextTimerId = std::make_shared<std::atomic<uint32_t>>(1);
-  auto timerMu = std::make_shared<std::mutex>();
-  auto activeTimers = std::make_shared<std::unordered_set<uint32_t>>();
+  // Single ordered timer scheduler per runtime: eliminates per-timer thread
+  // races and guarantees strict `(deadline, seq)` FIFO execution order across
+  // `setImmediate`, `setTimeout`, and `setInterval`.
+  struct TimerItem {
+    uint64_t deadlineUs;
+    uint64_t seq;
+    uint32_t handle;
+    uint32_t intervalUs;
+    bool repeating;
+    std::shared_ptr<jsi::Function> callback;
+    std::shared_ptr<std::vector<jsi::Value>> extraArgs;
+  };
+  struct TimerScheduler {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<TimerItem> queue;
+    std::unordered_set<uint32_t> active;
+    uint64_t nextSeq{1};
+    std::atomic<uint32_t> nextHandle{1};
+    bool started{false};
+
+    static uint64_t nowUs() noexcept {
+      return static_cast<uint64_t>(android::nowMs() * 1000.0);
+    }
+
+    void ensureThread(const std::shared_ptr<TimerScheduler>& self,
+                      std::weak_ptr<WorkletsEngine> weakEngine,
+                      uint32_t targetRuntimeId) {
+      if (started) {
+        return;
+      }
+      started = true;
+      std::thread([self, weakEngine, targetRuntimeId]() {
+        for (;;) {
+          TimerItem due;
+          bool hasDue = false;
+          {
+            std::unique_lock<std::mutex> lock(self->mu);
+            for (;;) {
+              const std::shared_ptr<WorkletsEngine> eng = weakEngine.lock();
+              if (eng == nullptr || !eng->isRuntimeAlive(targetRuntimeId)) {
+                self->queue.clear();
+                self->active.clear();
+                return;
+              }
+              if (self->queue.empty()) {
+                self->cv.wait_for(lock, std::chrono::milliseconds(50));
+                continue;
+              }
+              // Find the earliest `(deadlineUs, seq)` item.
+              size_t bestIdx = 0;
+              for (size_t i = 1; i < self->queue.size(); ++i) {
+                const TimerItem& a = self->queue[i];
+                const TimerItem& b = self->queue[bestIdx];
+                if (a.deadlineUs < b.deadlineUs ||
+                    (a.deadlineUs == b.deadlineUs && a.seq < b.seq)) {
+                  bestIdx = i;
+                }
+              }
+              const uint64_t now = nowUs();
+              if (self->queue[bestIdx].deadlineUs > now) {
+                const uint64_t waitUs =
+                    std::min<uint64_t>(self->queue[bestIdx].deadlineUs - now, 50000u);
+                self->cv.wait_for(lock, std::chrono::microseconds(waitUs));
+                continue;
+              }
+              due = self->queue[bestIdx];
+              self->queue.erase(self->queue.begin() + static_cast<ptrdiff_t>(bestIdx));
+              if (self->active.count(due.handle) == 0) {
+                continue;
+              }
+              if (due.repeating) {
+                TimerItem next = due;
+                next.deadlineUs = now + std::max<uint32_t>(due.intervalUs, 1000u);
+                next.seq = self->nextSeq++;
+                self->queue.push_back(std::move(next));
+              } else {
+                self->active.erase(due.handle);
+              }
+              hasDue = true;
+              break;
+            }
+          }
+          if (!hasDue) {
+            continue;
+          }
+          const std::shared_ptr<WorkletsEngine> eng = weakEngine.lock();
+          if (eng == nullptr || !eng->isRuntimeAlive(targetRuntimeId)) {
+            return;
+          }
+          (void)eng->postToRuntime(
+              targetRuntimeId,
+              [cb = std::move(due.callback), extra = std::move(due.extraArgs),
+               handle = due.handle, repeating = due.repeating, self](jsi::Runtime& target) {
+                if (repeating) {
+                  std::lock_guard<std::mutex> guard(self->mu);
+                  if (self->active.count(handle) == 0) {
+                    return;
+                  }
+                }
+                if (extra->empty()) {
+                  (void)cb->call(target);
+                } else {
+                  (void)cb->call(target, static_cast<const jsi::Value*>(extra->data()),
+                                 extra->size());
+                }
+                (void)target.drainMicrotasks();
+              });
+        }
+      }).detach();
+    }
+  };
+  auto scheduler = std::make_shared<TimerScheduler>();
+
+  const auto scheduleTimer = [weak, runtimeId, scheduler](
+                                 jsi::Runtime& rt,
+                                 const jsi::Value* args,
+                                 size_t count,
+                                 size_t firstExtraArg,
+                                 uint32_t delayMs,
+                                 bool repeating) -> jsi::Value {
+    const std::shared_ptr<WorkletsEngine> engine = weak.lock();
+    if (engine == nullptr || count < 1 || !args[0].isObject() ||
+        !args[0].getObject(rt).isFunction(rt)) {
+      return jsi::Value(0);
+    }
+    auto callback = std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+    auto extraArgs = std::make_shared<std::vector<jsi::Value>>();
+    for (size_t i = firstExtraArg; i < count; ++i) {
+      extraArgs->emplace_back(rt, args[i]);
+    }
+    const uint32_t handle = scheduler->nextHandle.fetch_add(1, std::memory_order_acq_rel);
+    const uint32_t delayUs = delayMs * 1000u;
+    {
+      std::lock_guard<std::mutex> guard(scheduler->mu);
+      scheduler->active.insert(handle);
+      scheduler->queue.push_back(TimerItem{
+          TimerScheduler::nowUs() + delayUs,
+          scheduler->nextSeq++,
+          handle,
+          delayUs,
+          repeating,
+          std::move(callback),
+          std::move(extraArgs),
+      });
+      scheduler->ensureThread(scheduler, weak, runtimeId);
+    }
+    scheduler->cv.notify_one();
+    return jsi::Value(static_cast<double>(handle));
+  };
 
   global.setProperty(
       runtime, "setImmediate",
       jsi::Function::createFromHostFunction(
           runtime, jsi::PropNameID::forAscii(runtime, "setImmediate"), 1,
-          [weak, runtimeId, nextTimerId, timerMu, activeTimers](
-              jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
-            const std::shared_ptr<WorkletsEngine> engine = weak.lock();
-            if (engine == nullptr || count < 1 || !args[0].isObject() ||
-                !args[0].getObject(rt).isFunction(rt)) {
-              return jsi::Value(0);
-            }
-            auto callback =
-                std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
-            auto extraArgs = std::make_shared<std::vector<jsi::Value>>();
-            for (size_t i = 1; i < count; ++i) {
-              extraArgs->emplace_back(rt, args[i]);
-            }
-            const uint32_t handle = nextTimerId->fetch_add(1, std::memory_order_acq_rel);
-            {
-              std::lock_guard<std::mutex> guard(*timerMu);
-              activeTimers->insert(handle);
-            }
-            const bool posted = engine->postToRuntime(
-                runtimeId,
-                [callback, extraArgs, handle, timerMu, activeTimers](jsi::Runtime& target) {
-                  {
-                    std::lock_guard<std::mutex> guard(*timerMu);
-                    if (activeTimers->erase(handle) == 0) {
-                      return;
-                    }
-                  }
-                  if (extraArgs->empty()) {
-                    (void)callback->call(target);
-                  } else {
-                    (void)callback->call(
-                        target, static_cast<const jsi::Value*>(extraArgs->data()),
-                        extraArgs->size());
-                  }
-                  (void)target.drainMicrotasks();
-                });
-            if (!posted) {
-              std::lock_guard<std::mutex> guard(*timerMu);
-              activeTimers->erase(handle);
-              return jsi::Value(0);
-            }
-            return jsi::Value(static_cast<double>(handle));
+          [scheduleTimer](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args,
+                          size_t count) {
+            return scheduleTimer(rt, args, count, 1, 0u, false);
           }));
 
-  const auto installTimer = [&runtime, &global, weak, runtimeId, nextTimerId, timerMu,
-                             activeTimers](const char* name, bool repeating) {
+  const auto installTimer = [&runtime, &global, scheduleTimer](const char* name, bool repeating) {
     global.setProperty(
         runtime, name,
         jsi::Function::createFromHostFunction(
             runtime, jsi::PropNameID::forAscii(runtime, name), 2,
-            [weak, runtimeId, nextTimerId, timerMu, activeTimers, repeating](
-                jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
-              const std::shared_ptr<WorkletsEngine> engine = weak.lock();
-              if (engine == nullptr || count < 1 || !args[0].isObject() ||
-                  !args[0].getObject(rt).isFunction(rt)) {
-                return jsi::Value(0);
-              }
-              auto callback =
-                  std::make_shared<jsi::Function>(args[0].getObject(rt).getFunction(rt));
+            [scheduleTimer, repeating](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args,
+                                       size_t count) {
               const double rawDelay = (count >= 2 && args[1].isNumber()) ? args[1].getNumber() : 0.0;
               const uint32_t delayMs =
                   rawDelay > 0.0 ? static_cast<uint32_t>(std::min(rawDelay, 60000.0)) : 0u;
-              auto extraArgs = std::make_shared<std::vector<jsi::Value>>();
-              for (size_t i = 2; i < count; ++i) {
-                extraArgs->emplace_back(rt, args[i]);
-              }
-              const uint32_t handle = nextTimerId->fetch_add(1, std::memory_order_acq_rel);
-              {
-                std::lock_guard<std::mutex> guard(*timerMu);
-                activeTimers->insert(handle);
-              }
-              // Zero-delay one-shot timer posts directly to the runtime's FIFO job
-              // queue (no thread race, deterministic ordering).
-              if (!repeating && delayMs == 0) {
-                const bool posted = engine->postToRuntime(
-                    runtimeId,
-                    [callback, extraArgs, handle, timerMu, activeTimers](jsi::Runtime& target) {
-                      {
-                        std::lock_guard<std::mutex> guard(*timerMu);
-                        if (activeTimers->erase(handle) == 0) {
-                          return;
-                        }
-                      }
-                      if (extraArgs->empty()) {
-                        (void)callback->call(target);
-                      } else {
-                        (void)callback->call(
-                            target, static_cast<const jsi::Value*>(extraArgs->data()),
-                            extraArgs->size());
-                      }
-                      (void)target.drainMicrotasks();
-                    });
-                if (!posted) {
-                  std::lock_guard<std::mutex> guard(*timerMu);
-                  activeTimers->erase(handle);
-                  return jsi::Value(0);
-                }
-                return jsi::Value(static_cast<double>(handle));
-              }
-              std::thread([weak, runtimeId, callback, extraArgs, delayMs, handle, timerMu,
-                           activeTimers, repeating]() {
-                do {
-                  const uint32_t sleepMs = delayMs > 0 ? delayMs : 1u;
-                  std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
-                  const std::shared_ptr<WorkletsEngine> eng = weak.lock();
-                  if (eng == nullptr || !eng->isRuntimeAlive(runtimeId)) {
-                    std::lock_guard<std::mutex> guard(*timerMu);
-                    activeTimers->erase(handle);
-                    return;
-                  }
-                  {
-                    std::lock_guard<std::mutex> guard(*timerMu);
-                    if (activeTimers->count(handle) == 0) {
-                      return;
-                    }
-                    if (!repeating) {
-                      activeTimers->erase(handle);
-                    }
-                  }
-                  const bool posted = eng->postToRuntime(
-                      runtimeId,
-                      [callback, extraArgs, handle, timerMu, activeTimers, repeating](
-                          jsi::Runtime& target) {
-                        if (repeating) {
-                          std::lock_guard<std::mutex> guard(*timerMu);
-                          if (activeTimers->count(handle) == 0) {
-                            return;
-                          }
-                        }
-                        if (extraArgs->empty()) {
-                          (void)callback->call(target);
-                        } else {
-                          (void)callback->call(
-                              target, static_cast<const jsi::Value*>(extraArgs->data()),
-                              extraArgs->size());
-                        }
-                        (void)target.drainMicrotasks();
-                      });
-                  if (!posted) {
-                    std::lock_guard<std::mutex> guard(*timerMu);
-                    activeTimers->erase(handle);
-                    return;
-                  }
-                } while (repeating);
-              }).detach();
-              return jsi::Value(static_cast<double>(handle));
+              return scheduleTimer(rt, args, count, 2, delayMs, repeating);
             }));
   };
   installTimer("setTimeout", false);
   installTimer("setInterval", true);
 
-  const auto installClearTimer = [&runtime, &global, timerMu, activeTimers](const char* name) {
+  const auto installClearTimer = [&runtime, &global, scheduler](const char* name) {
     global.setProperty(
         runtime, name,
         jsi::Function::createFromHostFunction(
             runtime, jsi::PropNameID::forAscii(runtime, name), 1,
-            [timerMu, activeTimers](jsi::Runtime&, const jsi::Value&, const jsi::Value* args,
-                                    size_t count) {
+            [scheduler](jsi::Runtime&, const jsi::Value&, const jsi::Value* args, size_t count) {
               if (count >= 1 && args[0].isNumber()) {
                 const uint32_t handle = static_cast<uint32_t>(args[0].getNumber());
-                std::lock_guard<std::mutex> guard(*timerMu);
-                activeTimers->erase(handle);
+                std::lock_guard<std::mutex> guard(scheduler->mu);
+                scheduler->active.erase(handle);
               }
               return jsi::Value::undefined();
             }));
@@ -2111,7 +2125,20 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
     return scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argsFrame), remoteId,
                                nullptr});
   }
-  // A plain function of this runtime: register it, then schedule the call.
+  if (caller.runtimeId != kRnRuntimeId) {
+    if (function.isHostFunction(runtime)) {
+      const std::shared_ptr<NativeSerializable> hostFn =
+          mintHostFunction(caller, function.getHostFunction(runtime), std::string());
+      if (hostFn != nullptr) {
+        return scheduleRnJob(
+            RnJob{RnJobKind::CallCallee, hostFn, std::move(argsFrame), 0, nullptr});
+      }
+    }
+    throw jsi::JSError(
+        runtime,
+        "[Worklets] `scheduleOnRN` cannot be called with a function defined on a Worklet Runtime.");
+  }
+  // A plain function of the RN runtime: register it, then schedule the call.
   const std::shared_ptr<NativeSerializable> minted =
       mintRemoteFunction(caller, function, std::string());
   if (minted == nullptr) {
@@ -2232,7 +2259,20 @@ bool WorkletsEngine::postScheduled(uint32_t runtimeId,
     }
     RW_UNREACHABLE();
   }
-  // A Worker Runtime has no frame source: every callback of it is a plain job.
+  // A Worker Runtime has no Choreographer: schedule `requestAnimationFrame`
+  // on a 16ms frame cadence so `setImmediate` and `setTimeout(0)` run before rAF.
+  if (slot == TaskSlot::Frame) {
+    std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+    std::thread([weak, runtimeId, cb = std::move(callback)]() mutable {
+      std::this_thread::sleep_for(std::chrono::milliseconds(16));
+      if (const std::shared_ptr<WorkletsEngine> eng = weak.lock()) {
+        if (eng->isRuntimeAlive(runtimeId)) {
+          (void)eng->postToRuntime(runtimeId, std::move(cb));
+        }
+      }
+    }).detach();
+    return true;
+  }
   return postToRuntime(runtimeId, std::move(callback));
 }
 
@@ -2312,6 +2352,9 @@ bool WorkletsEngine::scheduleOnRuntime(RuntimeContext& caller,
 jsi::Value WorkletsEngine::runOnRuntimeSync(RuntimeContext& caller,
                                             uint32_t runtimeId,
                                             const jsi::Value& worklet) {
+  if (runtimeId == kUiRuntimeId) {
+    return runOnUISync(caller, worklet);
+  }
   jsi::Runtime& callerRuntime = *caller.runtime;
   const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, worklet);
   if (payload == nullptr) {

@@ -541,8 +541,14 @@ jsi::Value dispatchScheduling(const EnginePtr& engine, RuntimeContext& context, 
     return jsi::Value::undefined();
   }
   if (name == "scheduleOnRuntimeWithId" || name == "runOnRuntimeAsyncWithId") {
-    (void)engine->scheduleOnRuntime(context, static_cast<uint32_t>(numberArg(args, count, 0)),
-                                    argAt(runtime, args, count, 1));
+    const uint32_t targetId = static_cast<uint32_t>(numberArg(args, count, 0));
+    if (!engine->isRuntimeAlive(targetId)) {
+      throw jsi::JSError(
+          runtime,
+          "[Worklets] scheduleOnRuntimeWithId: no worklet runtime found for id " +
+              std::to_string(targetId));
+    }
+    (void)engine->scheduleOnRuntime(context, targetId, argAt(runtime, args, count, 1));
     return jsi::Value::undefined();
   }
   if (name == "runOnRuntimeSync") {
