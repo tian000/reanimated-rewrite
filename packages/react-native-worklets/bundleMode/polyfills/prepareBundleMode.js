@@ -1,6 +1,7 @@
 'use strict';
 // Metro polyfill executed before bundle modules in Bundle Mode (P7).
 globalThis.__WORKLETS_BUNDLE_MODE__ = true;
+globalThis._WORKLETS_BUNDLE_MODE_ENABLED = true;
 
 // On Worklet Runtimes, Metro's bundle registers every module via `__d(...)`
 // and calls `__r(entryId)` at the very end to boot the RN root app. Suppress

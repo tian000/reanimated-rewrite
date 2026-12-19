@@ -521,36 +521,29 @@ bool WorkerRuntimeHost::postJob(std::function<void(jsi::Runtime&)> job) {
 }
 
 SyncOutcome WorkerRuntimeHost::runSync(SyncBody body) {
-  SyncOutcome failure;
-  if (!alive_.load(std::memory_order_acquire)) {
-    failure.error = "the Worklet Runtime was aborted or is not running";
-    return failure;
+  SyncOutcome outcome;
+  if (!alive_.load(std::memory_order_acquire) || guarded_ == nullptr) {
+    outcome.error = "the Worklet Runtime was aborted or is not running";
+    return outcome;
   }
-  auto waiter = std::make_shared<SyncWaiter>();
-  const bool posted = postJob([body, waiter](jsi::Runtime& runtime) {
-    SyncOutcome outcome;
-    try {
-      body(runtime, outcome);
-    } catch (const jsi::JSError& error) {
-      outcome = SyncOutcome();
-      outcome.ok = false;
-      outcome.error = error.getMessage();
-    } catch (const std::exception& error) {
-      outcome = SyncOutcome();
-      outcome.ok = false;
-      outcome.error = error.what();
-    }
-    waiter->complete(std::move(outcome));
-  });
-  if (!posted) {
-    failure.error = "the Worklet Runtime refused the job";
-    return failure;
+  try {
+    // Acquire exclusive ownership of the worker's Hermes runtime on the calling
+    // thread (TLA+ OwnershipMachine), so `runOnRuntimeSync` runs on the caller's
+    // thread with zero thread-hop latency and full deadlock detection.
+    reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
+    jsi::Runtime& runtime = access.runtime();
+    body(runtime, outcome);
+    executedJobs_.fetch_add(1, std::memory_order_acq_rel);
+  } catch (const jsi::JSError& error) {
+    outcome = SyncOutcome();
+    outcome.ok = false;
+    outcome.error = error.getMessage();
+  } catch (const std::exception& error) {
+    outcome = SyncOutcome();
+    outcome.ok = false;
+    outcome.error = error.what();
   }
-  if (!waiter->wait(kSyncWaitTimeoutMs)) {
-    failure.error = "timed out waiting for the Worklet Runtime";
-    return failure;
-  }
-  return waiter->outcome();
+  return outcome;
 }
 
 }  // namespace rnw

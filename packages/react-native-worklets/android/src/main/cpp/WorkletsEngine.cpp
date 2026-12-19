@@ -1758,6 +1758,16 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
   const uint32_t remoteId = serializable->remoteId();
   const uint32_t ownerRuntimeId = serializable->remoteRuntimeId();
   const uint32_t callerRuntimeId = context.runtimeId;
+  // In non-Bundle Mode, a non-worklet function created on a Worklet Runtime
+  // and returned to RN is represented as a plain object placeholder.
+  if (!bundleModeEnabled_ && callerRuntimeId == kRnRuntimeId && ownerRuntimeId != kRnRuntimeId) {
+    jsi::Object placeholder(runtime);
+    placeholder.setProperty(runtime, "__remoteFunction", jsi::Value(true));
+    placeholder.setProperty(runtime, "__remoteFunctionId", jsi::Value(static_cast<double>(remoteId)));
+    placeholder.setProperty(runtime, "__remoteRuntimeId",
+                            jsi::Value(static_cast<double>(ownerRuntimeId)));
+    return jsi::Value(std::move(placeholder));
+  }
   std::string name;
   RemoteFunctionTable::Info info;
   if (remoteFunctions_.info(remoteId, info)) {
