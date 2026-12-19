@@ -28,10 +28,10 @@ import {
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
 import { findNodeHandle } from './platformFunctions/findNodeHandle';
 import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
-import { addFrameTask } from './internal/frameLoop';
+import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
-import { makeMutable } from './mutables';
+import { cancelAnimation, makeMutable } from './mutables';
 import { ReducedMotionManager } from './reducedMotion';
 import { makeViewDescriptorsSet } from './ViewDescriptorsSet';
 import { WorkletEventHandler } from './WorkletEventHandler';
@@ -93,6 +93,7 @@ interface HandleState<Style> {
   subscribers: Set<() => void>;
   /** Style keys published on the handle itself (the handle is a live style). */
   liveKeys: Set<string>;
+  cancel?: () => void;
 }
 
 function createHandleState<Style extends StyleProps>(updater: () => Style): HandleState<Style> {
@@ -149,12 +150,22 @@ function createStyleUpdater<Style extends StyleProps>(
   let running: ReturnType<typeof withStyleAnimation> | null = null;
   let taskId: number | null = null;
 
+  state.cancel = (): void => {
+    running = null;
+    pendingStart = null;
+    if (taskId !== null) {
+      removeFrameTask(taskId);
+      taskId = null;
+    }
+  };
+
   const publish = (value: Style): void => {
     state.handle.initial.value = value;
     // The handle doubles as the live style object: `style.opacity` reads the
     // value produced by the last updater run, which is what host components and
     // jest matchers observe.
-    const nextKeys = new Set(Object.keys(value as Record<string, unknown>));
+    const nextRecord = value as Record<string, unknown>;
+    const nextKeys = new Set(Object.keys(nextRecord));
     for (const key of state.liveKeys) {
       if (!nextKeys.has(key)) {
         delete (state.handle as unknown as Record<string, unknown>)[key];
@@ -162,9 +173,7 @@ function createStyleUpdater<Style extends StyleProps>(
     }
     state.liveKeys = nextKeys;
     for (const key of nextKeys) {
-      (state.handle as unknown as Record<string, unknown>)[key] = (
-        value as Record<string, unknown>
-      )[key];
+      (state.handle as unknown as Record<string, unknown>)[key] = nextRecord[key];
     }
     if (!IS_JEST && running !== null && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
@@ -182,7 +191,7 @@ function createStyleUpdater<Style extends StyleProps>(
         if (Array.isArray(list)) {
           for (let i = 0; i < list.length; i += 1) {
             const t = list[i]?.tag;
-            if (typeof t === 'number' && t >= 0) {
+            if (typeof t === 'number' && t >= 0 && !tags.includes(t)) {
               tags.push(t);
             }
           }
@@ -190,7 +199,7 @@ function createStyleUpdater<Style extends StyleProps>(
         if (tags.length === 0) {
           tags.push(-1);
         }
-        worklets.scheduleOnUI(uiNotifyUpdateProps, tags, value as Record<string, unknown>);
+        worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
       }
     }
     for (const subscriber of Array.from(state.subscribers)) {
@@ -338,6 +347,7 @@ export function useAnimatedStyle<Style extends StyleProps>(
       }
     }
     return () => {
+      state.cancel?.();
       state.handle.styleUpdaterContainer.current = undefined;
       if (mapperId >= 0) {
         stopMapper(mapperId);
@@ -430,6 +440,14 @@ export function useSharedValue<Value>(initialValue: Value | (() => Value)): Shar
       typeof initialValue === 'function' ? (initialValue as () => Value)() : initialValue;
     ref.current = makeMutable(initial);
   }
+  React.useEffect(() => {
+    const sv = ref.current;
+    return () => {
+      if (sv !== null) {
+        cancelAnimation(sv);
+      }
+    };
+  }, []);
   return ref.current;
 }
 
