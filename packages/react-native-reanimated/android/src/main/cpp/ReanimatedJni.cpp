@@ -224,6 +224,8 @@ extern "C" __attribute__((visibility("default"))) void rnreanimated_install_on_u
               return facebook::jsi::Value::null();
             }
             facebook::jsi::Object props(rt);
+            props.setProperty(rt, "x", facebook::jsi::Value(rect[0]));
+            props.setProperty(rt, "y", facebook::jsi::Value(rect[1]));
             props.setProperty(rt, "left", facebook::jsi::Value(rect[0]));
             props.setProperty(rt, "top", facebook::jsi::Value(rect[1]));
             props.setProperty(rt, "width", facebook::jsi::Value(rect[2]));
