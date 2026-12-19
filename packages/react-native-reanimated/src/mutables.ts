@@ -297,11 +297,7 @@ function driveAnimation<Value>(
       }
     }
     if (typeof pendingStepCallback === 'function') {
-      if (!IS_JEST) {
-        setTimeout(pendingStepCallback, 16);
-      } else {
-        pendingStepCallback();
-      }
+      pendingStepCallback();
     }
     if (finished) {
       animation.callback?.(true, animation.current as never);
