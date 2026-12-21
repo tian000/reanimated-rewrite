@@ -817,7 +817,7 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
         }
         if (
           !Number.isFinite(currentVelocity) ||
-          (Math.abs(currentVelocity * velocityFactor) < 1 && Math.abs(curOvershoot) < 0.5)
+          (Math.abs(currentVelocity) < 1 && Math.abs(curOvershoot) < 0.5)
         ) {
           if (clampRange !== undefined && clampRange.length === 2 && userConfig.rubberBandEffect) {
             const [min, max] = clampRange;
@@ -1019,9 +1019,9 @@ export function withSequence<T extends AnimatableValue>(
       const stepVal = active.current;
       if (typeof stepCb === 'function') {
         if (!IS_JEST) {
-          setTimeout(() => {
+          Promise.resolve().then(() => {
             stepCb(true, stepVal as never);
-          }, 4);
+          });
         } else {
           stepCb(true, stepVal as never);
         }
