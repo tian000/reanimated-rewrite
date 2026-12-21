@@ -428,6 +428,7 @@ module.exports = function workletsPlugin(api, options = {}) {
     fnPath.traverse({
       ReferencedIdentifier(idPath) {
         if (idPath.isJSXIdentifier()) {
+          if (!bundleMode) return;
           const parent = idPath.parent;
           const isElementName =
             (t.isJSXOpeningElement(parent) && parent.name === idPath.node) ||
