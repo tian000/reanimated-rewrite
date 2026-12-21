@@ -740,7 +740,18 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
       }
       configureLayoutAnimations(viewTagOf(hostRef.current) ?? -1, props);
       if (mountedTag !== null && typeof props.onScroll === 'function') {
-        dispatchCommand(mountedTag as never, '__reanimatedAttachScroll', []);
+        const proxy = (
+          globalThis as unknown as {
+            __reanimatedModuleProxy?: {
+              dispatchCommand?: (tag: number, name: string, args: unknown[]) => void;
+            };
+          }
+        ).__reanimatedModuleProxy;
+        if (proxy !== undefined && typeof proxy.dispatchCommand === 'function') {
+          proxy.dispatchCommand(mountedTag, '__reanimatedAttachScroll', []);
+        } else {
+          dispatchCommand(mountedTag as never, '__reanimatedAttachScroll', []);
+        }
       }
       return () => {
         for (const unsubscribe of unsubscribes) {
