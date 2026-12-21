@@ -1019,9 +1019,9 @@ export function withSequence<T extends AnimatableValue>(
       const stepVal = active.current;
       if (typeof stepCb === 'function') {
         if (!IS_JEST) {
-          Promise.resolve().then(() => {
+          setTimeout(() => {
             stepCb(true, stepVal as never);
-          });
+          }, 4);
         } else {
           stepCb(true, stepVal as never);
         }
