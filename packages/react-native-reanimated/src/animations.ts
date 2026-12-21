@@ -118,7 +118,7 @@ export function hydrateUiAnimSpec(
   const cbId = spec.cbId ?? -1;
   let callback: AnimationCallback | undefined;
   if (cbId > 0 && typeof scheduleOnUI === 'function') {
-    callback = (finished?: boolean, current?: AnimatableValue): void => {
+    const proxyCb: AnimationCallback = (finished?: boolean, current?: AnimatableValue): void => {
       scheduleOnUI(
         invokeUiAnimCallback,
         cbId,
@@ -126,6 +126,8 @@ export function hydrateUiAnimSpec(
         current as AnimatableValue
       );
     };
+    (proxyCb as unknown as { __uiCallbackProxy: true }).__uiCallbackProxy = true;
+    callback = proxyCb;
   }
   const config: TimingConfig | undefined =
     spec.duration !== undefined || spec.reduceMotion !== undefined
@@ -1242,24 +1244,24 @@ function stepStyleAnimations(
     }
     if (done) {
       style.finished = true;
-      if (
-        !('animationIndex' in style) &&
-        typeof style.callback === 'function' &&
-        '__workletHash' in style.callback
-      ) {
+      if (!('animationIndex' in style) && typeof style.callback === 'function') {
         const cb = style.callback;
         const val = style.current;
-        const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
-        const worklets =
-          g.__workletsModuleProxy !== undefined
-            ? tryRequire<{
-                scheduleOnUI?: (fn: unknown, ...a: unknown[]) => void;
-              }>('react-native-worklets')
-            : null;
-        if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
-          worklets.scheduleOnUI(cb, true, val);
-        } else {
+        if ('__uiCallbackProxy' in cb) {
           cb(true, val as never);
+        } else if ('__workletHash' in cb) {
+          const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
+          const worklets =
+            g.__workletsModuleProxy !== undefined
+              ? tryRequire<{
+                  scheduleOnUI?: (fn: unknown, ...a: unknown[]) => void;
+                }>('react-native-worklets')
+              : null;
+          if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+            worklets.scheduleOnUI(cb, true, val);
+          } else {
+            cb(true, val as never);
+          }
         }
       }
     }
