@@ -233,11 +233,7 @@ function createStyleUpdater<Style extends StyleProps>(
           }
         }
         if (tags.length > 0) {
-          if (syncReact && typeof worklets.runOnUISync === 'function') {
-            worklets.runOnUISync(uiNotifyUpdateProps, tags, nextRecord);
-          } else {
-            worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
-          }
+          worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
           notifiedUi = true;
         }
       }
@@ -987,7 +983,11 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
           __reanimatedScrollHandlers?: Record<number, unknown>;
         };
         if (g.__reanimatedScrollHandlers !== undefined) {
+          g.__reanimatedScrollHandlers[id] = undefined;
           delete g.__reanimatedScrollHandlers[id];
+          if (Object.keys(g.__reanimatedScrollHandlers).length === 0) {
+            g.__reanimatedScrollHandlers = {};
+          }
         }
       };
       if (cleanupWorklets !== null && typeof cleanupWorklets.runOnUISync === 'function') {
