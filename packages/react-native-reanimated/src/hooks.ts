@@ -166,6 +166,20 @@ function createStyleUpdater<Style extends StyleProps>(
     // value produced by the last updater run, which is what host components and
     // jest matchers observe.
     const nextRecord = value as Record<string, unknown>;
+    if (lastPublished !== null) {
+      for (const key of Object.keys(nextRecord)) {
+        if (
+          (key === 'backgroundColor' ||
+            key === 'color' ||
+            key === 'borderColor' ||
+            key === 'tintColor') &&
+          typeof nextRecord[key] === 'number' &&
+          typeof lastPublished[key] === 'string'
+        ) {
+          nextRecord[key] = lastPublished[key];
+        }
+      }
+    }
     const nextKeys = new Set(Object.keys(nextRecord));
     for (const key of state.liveKeys) {
       if (!nextKeys.has(key)) {
