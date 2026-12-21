@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLSocketFactory;
 import org.json.JSONObject;
@@ -46,10 +47,11 @@ public final class WorkletsHttp {
       int id, int kind, int code, String text, byte[] binary);
 
   private static final class Rfc6455Conn {
+    private static final byte[] POISON = new byte[0];
     final int id;
     final String url;
     final String protocolsHeader;
-    final Object writeLock = new Object();
+    final LinkedBlockingQueue<byte[]> writeQueue = new LinkedBlockingQueue<>();
     final AtomicBoolean closed = new AtomicBoolean(false);
     final AtomicBoolean openEmitted = new AtomicBoolean(false);
     final AtomicBoolean closeSent = new AtomicBoolean(false);
@@ -65,6 +67,7 @@ public final class WorkletsHttp {
     void fail(String message) {
       WS_MAP.remove(id);
       if (closed.compareAndSet(false, true)) {
+        writeQueue.offer(POISON);
         closeSocketQuietly();
         String msg = message != null && !message.isEmpty() ? message : "WebSocket failure";
         nativeOnWsEvent(id, 3, 1006, msg, null);
@@ -75,6 +78,7 @@ public final class WorkletsHttp {
     void finishClean(int code, String reason) {
       WS_MAP.remove(id);
       if (closed.compareAndSet(false, true)) {
+        writeQueue.offer(POISON);
         closeSocketQuietly();
         nativeOnWsEvent(id, 4, code, reason != null ? reason : "", null);
       }
@@ -90,46 +94,60 @@ public final class WorkletsHttp {
       }
     }
 
+    void startWriterThread(final OutputStream os) {
+      Thread writer =
+          new Thread(
+              () -> {
+                try {
+                  while (true) {
+                    byte[] frame = writeQueue.take();
+                    if (frame == POISON) {
+                      break;
+                    }
+                    os.write(frame);
+                    os.flush();
+                  }
+                } catch (Exception err) {
+                  if (!closed.get()) {
+                    fail(err.getMessage() != null ? err.getMessage() : "WebSocket write failed");
+                  }
+                }
+              },
+              "rnw-ws-tx-" + id);
+      writer.setDaemon(true);
+      writer.start();
+    }
+
     boolean sendFrame(int opcode, byte[] payload) {
+      if (closed.get()) {
+        return false;
+      }
       byte[] data = payload != null ? payload : new byte[0];
-      synchronized (writeLock) {
-        OutputStream os = out;
-        if (os == null || closed.get()) {
-          return false;
-        }
-        try {
-          ByteArrayOutputStream frame = new ByteArrayOutputStream(14 + data.length);
-          frame.write(0x80 | (opcode & 0x0F));
-          int len = data.length;
-          if (len <= 125) {
-            frame.write(0x80 | len);
-          } else if (len <= 65535) {
-            frame.write(0x80 | 126);
-            frame.write((len >> 8) & 0xFF);
-            frame.write(len & 0xFF);
-          } else {
-            frame.write(0x80 | 127);
-            long l = len;
-            for (int shift = 56; shift >= 0; shift -= 8) {
-              frame.write((int) ((l >>> shift) & 0xFF));
-            }
-          }
-          byte[] mask = new byte[4];
-          WS_RANDOM.nextBytes(mask);
-          frame.write(mask);
-          byte[] masked = new byte[len];
-          for (int i = 0; i < len; i++) {
-            masked[i] = (byte) (data[i] ^ mask[i & 3]);
-          }
-          frame.write(masked);
-          os.write(frame.toByteArray());
-          os.flush();
-          return true;
-        } catch (IOException err) {
-          fail(err.getMessage());
-          return false;
+      ByteArrayOutputStream frame = new ByteArrayOutputStream(14 + data.length);
+      frame.write(0x80 | (opcode & 0x0F));
+      int len = data.length;
+      if (len <= 125) {
+        frame.write(0x80 | len);
+      } else if (len <= 65535) {
+        frame.write(0x80 | 126);
+        frame.write((len >> 8) & 0xFF);
+        frame.write(len & 0xFF);
+      } else {
+        frame.write(0x80 | 127);
+        long l = len;
+        for (int shift = 56; shift >= 0; shift -= 8) {
+          frame.write((int) ((l >>> shift) & 0xFF));
         }
       }
+      byte[] mask = new byte[4];
+      WS_RANDOM.nextBytes(mask);
+      frame.write(mask);
+      byte[] masked = new byte[len];
+      for (int i = 0; i < len; i++) {
+        masked[i] = (byte) (data[i] ^ mask[i & 3]);
+      }
+      frame.write(masked);
+      return writeQueue.offer(frame.toByteArray());
     }
 
     void closeFromClient(int code, String reason) {
@@ -297,6 +315,7 @@ public final class WorkletsHttp {
           closeSocketQuietly();
           return;
         }
+        startWriterThread(os);
         openEmitted.set(true);
         nativeOnWsEvent(id, 0, 0, negotiatedProto, null);
 

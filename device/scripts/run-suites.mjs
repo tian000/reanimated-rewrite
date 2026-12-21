@@ -251,7 +251,21 @@ echoWss.on('connection', (ws, req) => {
   const closeKey = url.searchParams.get('record') ?? url.searchParams.get('key') ?? url.searchParams.get('closeKey');
   const serverCloseCode = url.searchParams.get('close');
   const serverCloseReason = url.searchParams.get('reason') ?? '';
-  if (serverCloseCode !== null) {
+  const rawFrame = url.searchParams.get('rawFrame');
+  const invalidUtf8 = url.searchParams.get('invalidUtf8') === '1';
+  if (rawFrame === 'non-minimal-16') {
+    setTimeout(() => {
+      try { ws._socket?.write(Buffer.from([0x81, 126, 0x00, 0x02, 0x68, 0x69])); } catch {}
+    }, 10);
+  } else if (rawFrame === 'non-minimal-64') {
+    setTimeout(() => {
+      try { ws._socket?.write(Buffer.from([0x81, 127, 0, 0, 0, 0, 0, 0, 0, 2, 0x68, 0x69])); } catch {}
+    }, 10);
+  } else if (invalidUtf8) {
+    setTimeout(() => {
+      try { ws._socket?.write(Buffer.from([0x81, 0x02, 0xff, 0xfe])); } catch {}
+    }, 10);
+  } else if (serverCloseCode !== null) {
     setTimeout(() => {
       if (ws.readyState === ws.OPEN) ws.close(Number(serverCloseCode), serverCloseReason);
     }, 20);
@@ -266,7 +280,16 @@ echoWss.on('connection', (ws, req) => {
 server.on('upgrade', (req, socket, head) => {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
   if (url.pathname === '/echo/ws') {
-    echoWss.handleUpgrade(req, socket, head, (ws) => echoWss.emit('connection', ws, req));
+    const delayUpgrade = Number(url.searchParams.get('delayUpgrade') ?? 0);
+    if (delayUpgrade > 0) {
+      setTimeout(() => {
+        if (!socket.destroyed) {
+          echoWss.handleUpgrade(req, socket, head, (ws) => echoWss.emit('connection', ws, req));
+        }
+      }, delayUpgrade);
+    } else {
+      echoWss.handleUpgrade(req, socket, head, (ws) => echoWss.emit('connection', ws, req));
+    }
   } else {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   }
