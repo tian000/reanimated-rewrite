@@ -17,12 +17,7 @@ import type {
   StyleProps,
 } from './commonTypes';
 import { IOSReferenceFrame, InterfaceOrientation, KeyboardState } from './commonTypes';
-import {
-  hasStyleAnimations,
-  hydrateUiAnimSpec,
-  isUiAnimSpec,
-  withStyleAnimation,
-} from './animations';
+import { hasStyleAnimations, withStyleAnimation } from './animations';
 import type { FrameInfo } from './frameCallback';
 import {
   registerFrameCallback,
@@ -298,54 +293,8 @@ function createStyleUpdater<Style extends StyleProps>(
     previous: ReturnType<typeof withStyleAnimation> | null;
   } | null = null;
 
-  let evalCount = 0;
   return (): void => {
-    evalCount += 1;
-    let nextStyle: Style | undefined;
-    if (evalCount >= 3 && !IS_JEST && '__workletHash' in updater) {
-      const closure = (updater as unknown as { __closure?: Record<string, unknown> }).__closure;
-      const closureValues =
-        closure !== undefined && closure !== null && typeof closure === 'object'
-          ? Object.values(closure)
-          : [];
-      const usesTimingOnly =
-        closureValues.some(
-          (v) =>
-            typeof v === 'function' &&
-            '__workletHash' in v &&
-            (v.name === 'withTimingImpl' || v.name === 'withTiming')
-        ) &&
-        !closureValues.some(
-          (v) =>
-            typeof v === 'function' &&
-            (v.name === 'withSpringImpl' ||
-              v.name === 'withDecayImpl' ||
-              v.name === 'withSequence' ||
-              v.name === 'withRepeatImpl')
-        );
-      if (usesTimingOnly) {
-        const worklets = getNativeWorkletsBridge();
-        if (worklets !== null && typeof worklets.runOnUISync === 'function') {
-          try {
-            const uiResult = worklets.runOnUISync(updater as unknown as () => unknown);
-            if (uiResult !== null && typeof uiResult === 'object') {
-              const raw = uiResult as Record<string, unknown>;
-              const hydrated: Record<string, unknown> = {};
-              for (const k of Object.keys(raw)) {
-                const v = raw[k];
-                hydrated[k] = isUiAnimSpec(v) ? hydrateUiAnimSpec(v) : v;
-              }
-              nextStyle = hydrated as Style;
-            }
-          } catch {
-            nextStyle = undefined;
-          }
-        }
-      }
-    }
-    if (nextStyle === undefined) {
-      nextStyle = updater();
-    }
+    const nextStyle = updater();
     if (!hasStyleAnimations(nextStyle)) {
       running = null;
       pendingStart = null;

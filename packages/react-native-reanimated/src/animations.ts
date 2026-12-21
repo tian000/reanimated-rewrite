@@ -352,99 +352,11 @@ type withTimingType = <T extends AnimatableValue>(
   callback?: AnimationCallback
 ) => T;
 
-export interface UiAnimSpec {
-  readonly __reanimatedUiAnimSpec: true;
-  readonly kind: 'timing' | 'delay';
-  readonly toValue?: AnimatableValue;
-  readonly duration?: number;
-  readonly reduceMotion?: ReduceMotion;
-  readonly cbId?: number;
-  readonly delayMs?: number;
-  readonly delayedAnimation?: unknown;
-}
-
-export function isUiAnimSpec(value: unknown): value is UiAnimSpec {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    (value as { __reanimatedUiAnimSpec?: unknown }).__reanimatedUiAnimSpec === true
-  );
-}
-
-function invokeUiAnimCallback(cbId: number, finished: boolean, current: AnimatableValue): void {
-  'worklet';
-  const g = globalThis as unknown as {
-    __reanimatedUiCbs?: Record<number, AnimationCallback>;
-  };
-  const cb = g.__reanimatedUiCbs?.[cbId];
-  if (g.__reanimatedUiCbs !== undefined) {
-    delete g.__reanimatedUiCbs[cbId];
-  }
-  if (typeof cb === 'function') {
-    cb(finished, current);
-  }
-}
-
-export function hydrateUiAnimSpec(spec: UiAnimSpec): AnimatableValue {
-  if (spec.kind === 'delay') {
-    const inner = isUiAnimSpec(spec.delayedAnimation)
-      ? hydrateUiAnimSpec(spec.delayedAnimation)
-      : (spec.delayedAnimation as AnimatableValue);
-    return withDelay(spec.delayMs ?? 0, inner, spec.reduceMotion);
-  }
-  const cbId = spec.cbId ?? -1;
-  let callback: AnimationCallback | undefined;
-  if (cbId > 0) {
-    callback = (finished?: boolean, current?: AnimatableValue): void => {
-      const worklets = tryRequire<{
-        scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
-      }>('react-native-worklets');
-      if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
-        worklets.scheduleOnUI(
-          invokeUiAnimCallback,
-          cbId,
-          Boolean(finished),
-          current as AnimatableValue
-        );
-      }
-    };
-  }
-  const config: TimingConfig | undefined =
-    spec.duration !== undefined || spec.reduceMotion !== undefined
-      ? { duration: spec.duration, reduceMotion: spec.reduceMotion }
-      : undefined;
-  return withTiming(spec.toValue as AnimatableValue, config, callback);
-}
-
 const withTimingImpl = <T extends AnimatableValue>(
   toValue: T,
   userConfig?: TimingConfig,
   callback?: AnimationCallback
 ): T => {
-  'worklet';
-  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
-    const g = globalThis as unknown as {
-      __reanimatedUiCbs?: Record<number, AnimationCallback>;
-      __reanimatedNextUiCbId?: number;
-    };
-    let cbId = -1;
-    if (typeof callback === 'function') {
-      if (g.__reanimatedUiCbs === undefined) {
-        g.__reanimatedUiCbs = {};
-      }
-      cbId = (g.__reanimatedNextUiCbId ?? 0) + 1;
-      g.__reanimatedNextUiCbId = cbId;
-      g.__reanimatedUiCbs[cbId] = callback;
-    }
-    return {
-      __reanimatedUiAnimSpec: true,
-      kind: 'timing',
-      toValue,
-      duration: userConfig?.duration,
-      reduceMotion: userConfig?.reduceMotion,
-      cbId,
-    } as unknown as T;
-  }
   const duration = userConfig?.duration ?? DEFAULT_TIMING_DURATION;
   const easing = resolveEasing(userConfig?.easing ?? Easing.inOut(Easing.quad));
   const reduceMotion = userConfig?.reduceMotion;
@@ -949,16 +861,6 @@ const withDelayImpl = <T extends AnimatableValue>(
   delayedAnimation: T,
   reduceMotion?: ReduceMotion
 ): T => {
-  'worklet';
-  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
-    return {
-      __reanimatedUiAnimSpec: true,
-      kind: 'delay',
-      delayMs,
-      delayedAnimation,
-      reduceMotion,
-    } as unknown as T;
-  }
   const animation = delayedAnimation as unknown as AnimationObject;
   const wrapped: AnimationObject & HigherOrderAnimation = {
     ...animation,
