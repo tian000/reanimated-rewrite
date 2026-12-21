@@ -30,6 +30,66 @@ export function getViewProp<T>(
   propName: string,
   component?: unknown
 ): Promise<T> {
+  const proxy = (
+    globalThis as unknown as {
+      __reanimatedModuleProxy?: {
+        getViewProp?: (tag: number, prop: string) => Promise<T>;
+      };
+    }
+  ).__reanimatedModuleProxy;
+  if (proxy !== undefined && typeof proxy.getViewProp === 'function' && viewTag >= 0) {
+    return proxy.getViewProp(viewTag, propName).then((nativeVal) => {
+      if (nativeVal !== null && nativeVal !== undefined) {
+        return nativeVal;
+      }
+      if (
+        (propName === 'top' || propName === 'left' || propName === 'width' || propName === 'height') &&
+        component !== undefined &&
+        component !== null
+      ) {
+        const comp = component as {
+          measure?: (
+            cb: (x: number, y: number, w: number, h: number, pageX: number, pageY: number) => void
+          ) => void;
+          _internalInstanceHandle?: { stateNode?: { node?: unknown } };
+        };
+        const fabricUi = (
+          globalThis as unknown as {
+            nativeFabricUIManager?: {
+              measure?: (
+                node: unknown,
+                cb: (x: number, y: number, w: number, h: number, pageX: number, pageY: number) => void
+              ) => void;
+            };
+          }
+        ).nativeFabricUIManager;
+        const shadowNode = comp._internalInstanceHandle?.stateNode?.node;
+        if (
+          fabricUi !== undefined &&
+          typeof fabricUi.measure === 'function' &&
+          shadowNode !== undefined
+        ) {
+          return new Promise<T>((resolve) => {
+            fabricUi.measure!(shadowNode, (x, y, w, h) => {
+              const val =
+                propName === 'top' ? y : propName === 'left' ? x : propName === 'width' ? w : h;
+              resolve(String(val) as unknown as T);
+            });
+          });
+        }
+        if (typeof comp.measure === 'function') {
+          return new Promise<T>((resolve) => {
+            comp.measure!((x, y, w, h) => {
+              const val =
+                propName === 'top' ? y : propName === 'left' ? x : propName === 'width' ? w : h;
+              resolve(String(val) as unknown as T);
+            });
+          });
+        }
+      }
+      return nativeVal;
+    });
+  }
   if (
     (propName === 'top' || propName === 'left' || propName === 'width' || propName === 'height') &&
     component !== undefined &&
@@ -70,16 +130,6 @@ export function getViewProp<T>(
         });
       });
     }
-  }
-  const proxy = (
-    globalThis as unknown as {
-      __reanimatedModuleProxy?: {
-        getViewProp?: (tag: number, prop: string) => Promise<T>;
-      };
-    }
-  ).__reanimatedModuleProxy;
-  if (proxy !== undefined && typeof proxy.getViewProp === 'function' && viewTag >= 0) {
-    return proxy.getViewProp(viewTag, propName);
   }
   const reactNative = tryRequire<{
     UIManager?: {
