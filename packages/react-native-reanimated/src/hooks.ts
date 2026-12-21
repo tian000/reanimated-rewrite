@@ -211,7 +211,7 @@ function createStyleUpdater<Style extends StyleProps>(
     let settlingUiPromise: Promise<unknown> | null = null;
     const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
     const shouldSyncReact = syncReact || isSettlingAnimation();
-    if (!IS_JEST && notifyUi && changedSinceLastPublish && nextKeys.size > 0) {
+    if (!IS_JEST && notifyUi && (isAnimating || changedSinceLastPublish) && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
         const descriptors = (
