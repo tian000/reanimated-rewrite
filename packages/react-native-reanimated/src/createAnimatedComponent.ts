@@ -739,7 +739,11 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
         unsubscribes.push(() => mutable.removeListener(listenerId));
       }
       configureLayoutAnimations(viewTagOf(hostRef.current) ?? -1, props);
-      if (mountedTag !== null && typeof props.onScroll === 'function') {
+      if (typeof props.onScroll === 'function') {
+        const scrollHost =
+          (hostRef.current as { getScrollableNode?: () => unknown } | null)?.getScrollableNode?.() ??
+          hostRef.current;
+        const scrollTag = viewTagOf(scrollHost) ?? findNodeHandle(scrollHost as never) ?? mountedTag;
         const proxy = (
           globalThis as unknown as {
             __reanimatedModuleProxy?: {
@@ -747,10 +751,12 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
             };
           }
         ).__reanimatedModuleProxy;
-        if (proxy !== undefined && typeof proxy.dispatchCommand === 'function') {
-          proxy.dispatchCommand(mountedTag, '__reanimatedAttachScroll', []);
-        } else {
-          dispatchCommand(mountedTag as never, '__reanimatedAttachScroll', []);
+        if (typeof scrollTag === 'number' && Number.isFinite(scrollTag) && scrollTag >= 0) {
+          if (proxy !== undefined && typeof proxy.dispatchCommand === 'function') {
+            proxy.dispatchCommand(scrollTag, '__reanimatedAttachScroll', []);
+          } else {
+            dispatchCommand(scrollTag as never, '__reanimatedAttachScroll', []);
+          }
         }
       }
       return () => {
