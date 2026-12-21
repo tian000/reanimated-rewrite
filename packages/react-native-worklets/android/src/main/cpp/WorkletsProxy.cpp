@@ -364,6 +364,11 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
     }
     const std::string functionName = stringArg(runtime, args, count, 1);
     jsi::Function fn = value.getObject(runtime).getFunction(runtime);
+    const jsi::Value isRemote = fn.getProperty(runtime, "__remoteFunction");
+    if (isRemote.isBool() && isRemote.getBool()) {
+      return referenceOf(engine, context,
+                         engine->serializableForFunction(context, fn, functionName));
+    }
     if (fn.isHostFunction(runtime)) {
       return referenceOf(
           engine, context,

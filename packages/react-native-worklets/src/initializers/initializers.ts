@@ -32,6 +32,9 @@ function installRuntimeGlobals(globalObject: WorkletsGlobals): void {
  * the pending frame callbacks at the next frame boundary instead.
  */
 function installFrameFinalizer(globalObject: WorkletsGlobals): void {
+  if (globalObject.__RUNTIME_KIND === RuntimeKind.Worker) {
+    return;
+  }
   if (typeof globalObject.requestAnimationFrameFinalizer === 'function') {
     return;
   }
