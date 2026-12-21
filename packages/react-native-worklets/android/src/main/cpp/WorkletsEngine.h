@@ -285,7 +285,8 @@ class WorkletsEngine final : public CodecHost,
   // Calls a remote function on the runtime that owns it (fire and forget).
   void dispatchRemoteCall(uint32_t ownerRuntimeId,
                           uint32_t remoteId,
-                          std::shared_ptr<const reanimated_core::Frame> argumentsFrame);
+                          std::shared_ptr<const reanimated_core::Frame> argumentsFrame,
+                          std::shared_ptr<NativeSerializable> keepAlive = nullptr);
 
   // Queues a runtime-global callback (frame, microtask, job) on the runtime that
   // owns it. Used by the globals this engine installs.

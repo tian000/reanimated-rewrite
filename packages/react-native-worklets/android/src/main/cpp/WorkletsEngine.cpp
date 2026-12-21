@@ -2015,7 +2015,15 @@ bool WorkletsEngine::scheduleOnRNDirect(RuntimeContext& caller,
   }
   const uint32_t remoteId = static_cast<uint32_t>(idVal.getNumber());
   const uint32_t ownerRuntimeId = static_cast<uint32_t>(rtVal.getNumber());
-  dispatchRemoteCall(ownerRuntimeId, remoteId, encodeArgs(caller, args, count));
+  std::shared_ptr<NativeSerializable> keepAlive;
+  const jsi::Value rSlot = obj.getProperty(runtime, "__reanimatedRemoteSlot");
+  const jsi::Value rGen = obj.getProperty(runtime, "__reanimatedRemoteGen");
+  if (rSlot.isNumber() && rGen.isNumber()) {
+    keepAlive = serializables_.find(static_cast<uint32_t>(rSlot.getNumber()),
+                                    static_cast<uint32_t>(rGen.getNumber()));
+  }
+  dispatchRemoteCall(ownerRuntimeId, remoteId, encodeArgs(caller, args, count),
+                     std::move(keepAlive));
   return true;
 }
 
@@ -3047,7 +3055,7 @@ jsi::Value WorkletsEngine::callSerializable(
         return fnObj->getFunction(runtime).call(
             runtime, static_cast<const jsi::Value*>(values.data()), values.size());
       }
-      dispatchRemoteCall(callee->remoteRuntimeId(), callee->remoteId(), argumentsFrame);
+      dispatchRemoteCall(callee->remoteRuntimeId(), callee->remoteId(), argumentsFrame, callee);
       return jsi::Value::undefined();
     }
     case SerializableKind::HostFunction: {
@@ -3571,19 +3579,22 @@ bool WorkletsEngine::postScheduled(uint32_t runtimeId,
   return postToRuntime(runtimeId, std::move(callback));
 }
 
-void WorkletsEngine::dispatchRemoteCall(uint32_t ownerRuntimeId,
-                                        uint32_t remoteId,
-                                        std::shared_ptr<const reanimated_core::Frame> argumentsFrame) {
+void WorkletsEngine::dispatchRemoteCall(
+    uint32_t ownerRuntimeId,
+    uint32_t remoteId,
+    std::shared_ptr<const reanimated_core::Frame> argumentsFrame,
+    std::shared_ptr<NativeSerializable> keepAlive) {
   if (argumentsFrame == nullptr) {
     argumentsFrame = WorkletsCodec::encodeUndefined();
   }
   if (ownerRuntimeId == kRnRuntimeId) {
-    (void)scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argumentsFrame), remoteId,
-                              nullptr});
+    (void)scheduleRnJob(RnJob{RnJobKind::CallRemote, std::move(keepAlive),
+                              std::move(argumentsFrame), remoteId, nullptr});
     return;
   }
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
   const bool posted = postToRuntime(ownerRuntimeId, [self, remoteId, ownerRuntimeId,
+                                                     keepAlive = std::move(keepAlive),
                                                      argumentsFrame](jsi::Runtime& runtime) {
     RuntimeContext* context = self->contextOf(ownerRuntimeId);
     if (context == nullptr || context->runtime != &runtime) {
