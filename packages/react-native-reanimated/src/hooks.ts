@@ -880,6 +880,54 @@ function normalizeScrollEvent(event: Record<string, unknown>): Record<string, un
   };
 }
 
+function ensureUiScrollDispatcher(): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    __reanimatedDispatchScrollEvent?: (viewTag: number, x: number, y: number) => void;
+  };
+  if (g.__reanimatedDispatchScrollEvent !== undefined) {
+    return;
+  }
+  g.__reanimatedDispatchScrollEvent = (viewTag: number, x: number, y: number): void => {
+    const uiGlobal = globalThis as unknown as {
+      __reanimatedScrollHandlers?: Record<
+        number,
+        {
+          cb: (event: Record<string, unknown>, ctx: Record<string, unknown>) => void;
+          ctx: Record<string, unknown>;
+        }
+      >;
+      __reanimatedScrollStyleUpdaters?: Record<number, () => unknown>;
+    };
+    const map = uiGlobal.__reanimatedScrollHandlers;
+    if (map === undefined) {
+      return;
+    }
+    const event: Record<string, unknown> = {
+      eventName: 'onScroll',
+      contentOffset: { x, y },
+      target: viewTag,
+    };
+    const keys = Object.keys(map);
+    for (let i = 0; i < keys.length; i += 1) {
+      const entry = map[Number(keys[i])];
+      if (entry !== undefined && typeof entry.cb === 'function') {
+        entry.cb(event, entry.ctx);
+      }
+    }
+    const styleMap = uiGlobal.__reanimatedScrollStyleUpdaters;
+    if (styleMap !== undefined) {
+      const sKeys = Object.keys(styleMap);
+      for (let j = 0; j < sKeys.length; j += 1) {
+        const sFn = styleMap[Number(sKeys[j])];
+        if (typeof sFn === 'function') {
+          sFn();
+        }
+      }
+    }
+  };
+}
+
 /** Lets you run callbacks on ScrollView events. */
 export function useAnimatedScrollHandler<Context extends Record<string, unknown>>(
   handlers: ScrollHandler<Context> | ScrollHandlers<Context>,
@@ -942,6 +990,7 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
     ) {
       return undefined;
     }
+    worklets.scheduleOnUI(ensureUiScrollDispatcher);
     worklets.scheduleOnUI(
       (id: number, cb: (event: Record<string, unknown>, ctx: Record<string, unknown>) => void) => {
         'worklet';
@@ -953,55 +1002,11 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
               ctx: Record<string, unknown>;
             }
           >;
-          __reanimatedDispatchScrollEvent?: (viewTag: number, x: number, y: number) => void;
         };
         if (g.__reanimatedScrollHandlers === undefined) {
           g.__reanimatedScrollHandlers = {};
         }
         g.__reanimatedScrollHandlers[id] = { cb, ctx: {} };
-        if (g.__reanimatedDispatchScrollEvent === undefined) {
-          g.__reanimatedDispatchScrollEvent = (viewTag: number, x: number, y: number): void => {
-            const uiGlobal = globalThis as unknown as {
-              __reanimatedScrollHandlers?: Record<
-                number,
-                {
-                  cb: (event: Record<string, unknown>, ctx: Record<string, unknown>) => void;
-                  ctx: Record<string, unknown>;
-                }
-              >;
-            };
-            const map = uiGlobal.__reanimatedScrollHandlers;
-            if (map === undefined) {
-              return;
-            }
-            const event: Record<string, unknown> = {
-              eventName: 'onScroll',
-              contentOffset: { x, y },
-              target: viewTag,
-            };
-            const keys = Object.keys(map);
-            for (let i = 0; i < keys.length; i += 1) {
-              const entry = map[Number(keys[i])];
-              if (entry !== undefined && typeof entry.cb === 'function') {
-                entry.cb(event, entry.ctx);
-              }
-            }
-            const styleMap = (
-              uiGlobal as unknown as {
-                __reanimatedScrollStyleUpdaters?: Record<number, () => unknown>;
-              }
-            ).__reanimatedScrollStyleUpdaters;
-            if (styleMap !== undefined) {
-              const sKeys = Object.keys(styleMap);
-              for (let j = 0; j < sKeys.length; j += 1) {
-                const sFn = styleMap[Number(sKeys[j])];
-                if (typeof sFn === 'function') {
-                  sFn();
-                }
-              }
-            }
-          };
-        }
       },
       handlerId,
       onScrollWorklet as (event: Record<string, unknown>, ctx: Record<string, unknown>) => void
