@@ -3106,9 +3106,7 @@ bool WorkletsEngine::scheduleOnUI(RuntimeContext& caller,
     return false;
   }
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
-  const std::shared_ptr<const reanimated_core::Frame> argsFrame =
-      arguments != nullptr ? arguments->payload() : nullptr;
-  const bool posted = ui_->postJob([self, worklets, argsFrame](jsi::Runtime& runtime) {
+  const bool posted = ui_->postJob([self, worklets, arguments](jsi::Runtime& runtime) {
     RuntimeContext* context = self->contextOf(kUiRuntimeId);
     if (context == nullptr || context->runtime != &runtime) {
       return;
@@ -3130,12 +3128,14 @@ bool WorkletsEngine::scheduleOnUI(RuntimeContext& caller,
       return;
     }
     bool argumentsDecoded = true;
-    jsi::Value arguments = self->decodeArguments(*context, argsFrame, argumentsDecoded);
+    const std::shared_ptr<const reanimated_core::Frame> argsFrame =
+        arguments != nullptr ? arguments->payload() : nullptr;
+    jsi::Value decodedArgs = self->decodeArguments(*context, argsFrame, argumentsDecoded);
     if (!argumentsDecoded) {
       self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
       return;
     }
-    const jsi::Array argumentArray = arguments.getObject(rt).getArray(rt);
+    const jsi::Array argumentArray = decodedArgs.getObject(rt).getArray(rt);
     const size_t count = argumentArray.size(rt);
     std::vector<jsi::Value> values;
     values.reserve(count);
@@ -3383,11 +3383,11 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
   const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, callee);
   if (payload != nullptr && payload->kind() == SerializableKind::RemoteFunction) {
     return scheduleRnJob(RnJob{RnJobKind::CallRemote, payload, std::move(argsFrame),
-                               payload->remoteId(), nullptr});
+                               payload->remoteId(), nullptr, argumentsPayload});
   }
   if (payload != nullptr) {
-    return scheduleRnJob(
-        RnJob{RnJobKind::CallCallee, payload, std::move(argsFrame), 0, nullptr});
+    return scheduleRnJob(RnJob{RnJobKind::CallCallee, payload, std::move(argsFrame), 0, nullptr,
+                               argumentsPayload});
   }
   if (!callee.isObject() || !callee.getObject(runtime).isFunction(runtime)) {
     refusals_.fetch_add(1, std::memory_order_acq_rel);
@@ -3405,15 +3405,15 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
                                       static_cast<uint32_t>(rGen.getNumber()));
     }
     return scheduleRnJob(RnJob{RnJobKind::CallRemote, std::move(keepAlive), std::move(argsFrame),
-                               remoteId, nullptr});
+                               remoteId, nullptr, argumentsPayload});
   }
   if (caller.runtimeId != kRnRuntimeId) {
     if (function.isHostFunction(runtime)) {
       const std::shared_ptr<NativeSerializable> hostFn =
           mintHostFunction(caller, function.getHostFunction(runtime), std::string());
       if (hostFn != nullptr) {
-        return scheduleRnJob(
-            RnJob{RnJobKind::CallCallee, hostFn, std::move(argsFrame), 0, nullptr});
+        return scheduleRnJob(RnJob{RnJobKind::CallCallee, hostFn, std::move(argsFrame), 0, nullptr,
+                                   argumentsPayload});
       }
     }
     std::string fnName;
@@ -3433,8 +3433,8 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
   if (minted == nullptr) {
     return false;
   }
-  return scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argsFrame),
-                             minted->remoteId(), nullptr});
+  return scheduleRnJob(RnJob{RnJobKind::CallRemote, minted, std::move(argsFrame),
+                             minted->remoteId(), nullptr, argumentsPayload});
 }
 
 jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
@@ -3645,18 +3645,20 @@ bool WorkletsEngine::scheduleOnRuntime(RuntimeContext& caller,
     refusals_.fetch_add(1, std::memory_order_acq_rel);
     return false;
   }
-  std::shared_ptr<const reanimated_core::Frame> argsFrame;
+  std::shared_ptr<NativeSerializable> argsOwner;
   if (args.isObject() && args.getObject(*caller.runtime).isArray(*caller.runtime)) {
-    argsFrame = codec_.encode(caller, args);
+    argsOwner = encodeValue(caller, args);
   }
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
   const bool posted =
-      postToRuntime(runtimeId, [self, payload, runtimeId, argsFrame](jsi::Runtime& runtime) {
+      postToRuntime(runtimeId, [self, payload, runtimeId, argsOwner](jsi::Runtime& runtime) {
         RuntimeContext* context = self->contextOf(runtimeId);
         if (context == nullptr || context->runtime != &runtime) {
           self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
           return;
         }
+        const std::shared_ptr<const reanimated_core::Frame> argsFrame =
+            argsOwner != nullptr ? argsOwner->payload() : nullptr;
         (void)self->callSerializable(*context, payload, argsFrame);
       });
   if (posted) {

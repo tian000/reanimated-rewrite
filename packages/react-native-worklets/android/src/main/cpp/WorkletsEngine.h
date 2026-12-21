@@ -74,6 +74,7 @@ struct RnJob {
   std::shared_ptr<const reanimated_core::Frame> arguments;
   uint32_t remoteId{0};
   std::shared_ptr<SyncWaiter> waiter;  // set for runOnRNSync
+  std::shared_ptr<NativeSerializable> argumentsOwner;  // keeps arguments childRefs alive (P4)
 };
 
 class WorkletsEngine final : public CodecHost,
