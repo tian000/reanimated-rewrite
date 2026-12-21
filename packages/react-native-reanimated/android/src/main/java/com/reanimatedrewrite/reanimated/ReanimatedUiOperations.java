@@ -209,6 +209,9 @@ public final class ReanimatedUiOperations {
     }
   }
 
+  private static final java.util.WeakHashMap<android.view.View, int[]> VIEW_LAYOUT_BASE =
+      new java.util.WeakHashMap<>();
+
   /** Applies a JSON prop map to a view through the Fabric "synchronous update" path. */
   public static boolean updateView(int viewTag, String propsJson) {
     final UIManager uiManager = uiManager();
@@ -239,13 +242,26 @@ public final class ReanimatedUiOperations {
               int top = view.getTop();
               int width = view.getWidth();
               int height = view.getHeight();
+              int[] base = VIEW_LAYOUT_BASE.get(view);
+              if (base == null) {
+                base = new int[] {Integer.MIN_VALUE, Integer.MIN_VALUE};
+                VIEW_LAYOUT_BASE.put(view, base);
+              }
               if (json.has("left") && !json.isNull("left")) {
-                left = Math.round(
+                int targetLeft = Math.round(
                     com.facebook.react.uimanager.PixelUtil.toPixelFromDIP(json.getDouble("left")));
+                if (base[0] == Integer.MIN_VALUE) {
+                  base[0] = left - targetLeft;
+                }
+                left = base[0] + targetLeft;
               }
               if (json.has("top") && !json.isNull("top")) {
-                top = Math.round(
+                int targetTop = Math.round(
                     com.facebook.react.uimanager.PixelUtil.toPixelFromDIP(json.getDouble("top")));
+                if (base[1] == Integer.MIN_VALUE) {
+                  base[1] = top - targetTop;
+                }
+                top = base[1] + targetTop;
               }
               if (json.has("width") && !json.isNull("width")) {
                 width = Math.round(
