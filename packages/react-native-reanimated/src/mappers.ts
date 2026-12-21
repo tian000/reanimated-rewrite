@@ -49,13 +49,36 @@ function attachObservers(): void {
 let isFlushing = false;
 let batchingWrites = false;
 let pendingBatchFlush = false;
+let pendingBatchSettling = false;
+let batchFlushSettling = false;
+
+/** True while a coalesced end-of-frame flush contains a settling animation step. */
+export function isFrameBatchSettling(): boolean {
+  return batchFlushSettling;
+}
+
+/** Marks the current frame batch as containing a settling/step-boundary write. */
+export function markFrameBatchSettling(): void {
+  if (batchingWrites) {
+    pendingBatchSettling = true;
+  }
+}
 
 /** Defers mapper flushes while a frame tick steps multiple animations. */
 export function setFrameBatching(active: boolean): void {
   batchingWrites = active;
   if (!active && pendingBatchFlush) {
     pendingBatchFlush = false;
-    scheduleFlush();
+    const settling = pendingBatchSettling;
+    pendingBatchSettling = false;
+    batchFlushSettling = settling;
+    try {
+      scheduleFlush();
+    } finally {
+      batchFlushSettling = false;
+    }
+  } else if (!active) {
+    pendingBatchSettling = false;
   }
 }
 

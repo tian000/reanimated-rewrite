@@ -10,6 +10,7 @@
 import type { AnimationObject, Mutable } from './commonTypes';
 import { isColor } from './colors';
 import { addFrameTask, removeFrameTask } from './internal/frameLoop';
+import { isFrameBatchSettling, markFrameBatchSettling } from './mappers';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { emitWrite, recordRead } from './internal/subscribers';
 
@@ -42,7 +43,7 @@ let settlingAnimationDepth = 0;
 
 /** True while a finishing SharedValue animation is emitting its final settled frame. */
 export function isSettlingAnimation(): boolean {
-  return settlingAnimationDepth > 0;
+  return settlingAnimationDepth > 0 || isFrameBatchSettling();
 }
 
 /**
@@ -287,6 +288,7 @@ function driveAnimation<Value>(
     ) {
       if (syncPoint) {
         settlingAnimationDepth += 1;
+        markFrameBatchSettling();
       }
       try {
         notifyListeners(mutable);
