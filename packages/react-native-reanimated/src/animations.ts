@@ -23,7 +23,7 @@ import { Easing, resolveEasing } from './easing';
 import { isColor } from './colors';
 import { interpolateColor } from './interpolateColor';
 import { IS_JEST, tryRequire } from './internal/runtime';
-import { isMockedAnimationTimer } from './internal/frameLoop';
+import { enqueueAfterTick, isMockedAnimationTimer } from './internal/frameLoop';
 import { isAnimationObject } from './mutables';
 import { getReduceMotionForAnimation } from './reducedMotion';
 import { logger } from './logger';
@@ -1197,6 +1197,10 @@ export function withSequence<T extends AnimatableValue>(
           setTimeout(() => {
             dispatchAnimationCallback(stepCb, true, stepVal as AnimatableValue);
           }, 4);
+        } else if (!IS_JEST) {
+          enqueueAfterTick(() => {
+            dispatchAnimationCallback(stepCb, true, stepVal as AnimatableValue);
+          });
         } else {
           dispatchAnimationCallback(stepCb, true, stepVal as AnimatableValue);
         }

@@ -68,9 +68,18 @@ let handle: { cancel: () => void } | null = null;
 let lastSetTimeout: unknown = null;
 let activeTickTimestamp: number | null = null;
 const tasks = new Map<number, TaskEntry>();
+const afterTickCallbacks: Array<() => void> = [];
 
 export function getActiveTickTimestamp(): number | null {
   return activeTickTimestamp;
+}
+
+export function enqueueAfterTick(callback: () => void): void {
+  if (activeTickTimestamp !== null) {
+    afterTickCallbacks.push(callback);
+  } else {
+    callback();
+  }
 }
 
 function tick(timestamp: number): void {
@@ -100,7 +109,12 @@ function tick(timestamp: number): void {
     for (const id of finished) {
       tasks.delete(id);
     }
+    while (afterTickCallbacks.length > 0) {
+      const cb = afterTickCallbacks.shift()!;
+      cb();
+    }
   } finally {
+    afterTickCallbacks.length = 0;
     activeTickTimestamp = null;
     setFrameBatching(false);
   }
