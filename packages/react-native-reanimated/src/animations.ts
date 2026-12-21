@@ -744,7 +744,7 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
             springAccel = prevOvershoot * rubberBandFactor;
           }
         }
-        const kv = Math.pow(deceleration, elapsed / 10);
+        const kv = Math.exp(-(1 - deceleration) * (elapsed / 10));
         const currentVelocity = (nextAnimation.velocity as number) * kv + springAccel;
         const position = prevPos + (currentVelocity * velocityFactor * dt) / 1000;
         if (clampRange !== undefined && clampRange.length === 2) {
@@ -760,6 +760,22 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
             if (position > max) {
               nextAnimation.current = max;
               nextAnimation.toValue = max;
+              nextAnimation.velocity = 0;
+              nextAnimation.startTime = 0;
+              return true;
+            }
+          } else {
+            // Rubber-band spring returning across the clamp boundary snaps and finishes.
+            if (prevPos > max && position <= max) {
+              nextAnimation.current = max;
+              nextAnimation.toValue = max;
+              nextAnimation.velocity = 0;
+              nextAnimation.startTime = 0;
+              return true;
+            }
+            if (prevPos < min && position >= min) {
+              nextAnimation.current = min;
+              nextAnimation.toValue = min;
               nextAnimation.velocity = 0;
               nextAnimation.startTime = 0;
               return true;
@@ -981,7 +997,7 @@ export function withSequence<T extends AnimatableValue>(
         if (!IS_JEST) {
           setTimeout(() => {
             stepCb(true, stepVal as never);
-          }, 16);
+          }, 4);
         } else {
           stepCb(true, stepVal as never);
         }
