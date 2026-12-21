@@ -464,7 +464,17 @@ module.exports = function workletsPlugin(api, options = {}) {
           // Bundle Mode import forwarding: forward named and default imports from allow-listed modules.
           if (bundleMode && (binding.path.isImportSpecifier() || binding.path.isImportDefaultSpecifier())) {
             const decl = binding.path.parentPath.node;
-            if (t.isImportDeclaration(decl) && decl.importKind !== 'type' && isForwardedSource(decl.source.value, filename)) {
+            const importedNameCheck =
+              binding.path.isImportSpecifier()
+                ? (t.isIdentifier(binding.path.node.imported) ? binding.path.node.imported.name : binding.path.node.imported.value)
+                : null;
+            const forwardRuntimeKind =
+              decl.source.value === 'react-native-worklets' && importedNameCheck === 'RuntimeKind';
+            if (
+              t.isImportDeclaration(decl) &&
+              decl.importKind !== 'type' &&
+              (forwardRuntimeKind || isForwardedSource(decl.source.value, filename))
+            ) {
               if (!forwardedImports.has(name)) {
                 if (binding.path.isImportDefaultSpecifier()) {
                   forwardedImports.set(name, { source: decl.source.value, kind: 'default' });
