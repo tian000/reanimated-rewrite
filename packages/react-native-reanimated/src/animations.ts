@@ -774,9 +774,15 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
           nextAnimation.startValue as number,
           (nextAnimation.toValue as number) ?? position
         );
+        let curOvershoot = 0;
+        if (clampRange !== undefined && clampRange.length === 2 && userConfig.rubberBandEffect) {
+          const [min, max] = clampRange;
+          if (position < min) curOvershoot = min - position;
+          else if (position > max) curOvershoot = max - position;
+        }
         if (
           !Number.isFinite(currentVelocity) ||
-          (Math.abs(currentVelocity * velocityFactor) < 1 && Math.abs(prevOvershoot) < 0.5)
+          (Math.abs(currentVelocity * velocityFactor) < 1 && Math.abs(curOvershoot) < 0.5)
         ) {
           if (clampRange !== undefined && clampRange.length === 2 && userConfig.rubberBandEffect) {
             const [min, max] = clampRange;
@@ -972,7 +978,7 @@ export function withSequence<T extends AnimatableValue>(
       const stepCb = active.callback;
       const stepVal = active.current;
       if (typeof stepCb === 'function') {
-        if (!IS_JEST && sequence.animationIndex + 1 < animations.length) {
+        if (!IS_JEST) {
           setTimeout(() => {
             stepCb(true, stepVal as never);
           }, 16);
