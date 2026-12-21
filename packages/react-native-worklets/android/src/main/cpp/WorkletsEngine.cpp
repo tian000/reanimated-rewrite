@@ -1524,8 +1524,23 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
       } else if (ev.kind === 2) {
         if (self.readyState !== 1) return;
         var ab = ev.binary || new ArrayBuffer(0);
-        var BlobCtor = typeof g.Blob === 'function' ? g.Blob : Blob;
-        var data = self.binaryType === 'arraybuffer' ? ab : new BlobCtor([ab]);
+        var data;
+        if (self.binaryType === 'arraybuffer') {
+          data = ab;
+        } else {
+          var BlobCtor = typeof g.Blob === 'function' ? g.Blob : Blob;
+          try {
+            data = new BlobCtor([ab]);
+          } catch (_) {
+            data = new Blob([ab]);
+            if (typeof g.Blob === 'function' && g.Blob.prototype) {
+              try { Object.setPrototypeOf(data, g.Blob.prototype); } catch (_e) {}
+            }
+          }
+          if (typeof g.Blob === 'function' && !(data instanceof g.Blob) && g.Blob.prototype) {
+            try { Object.setPrototypeOf(data, g.Blob.prototype); } catch (_e2) {}
+          }
+        }
         self._emit('message', { type: 'message', data: data });
       } else if (ev.kind === 3) {
         self._emit('error', { type: 'error', message: ev.text || 'WebSocket error' });
@@ -1898,7 +1913,7 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintRemoteFunction(
     }
     if (ownerRuntimeId == kRnRuntimeId) {
       (void)eng->scheduleRnJob(
-          RnJob{RnJobKind::ReleaseRemote, nullptr, nullptr, remoteId, nullptr, nullptr});
+          RnJob{RnJobKind::ReleaseRemote, nullptr, nullptr, remoteId, nullptr, nullptr, nullptr});
     } else {
       (void)eng->postToRuntime(ownerRuntimeId, [weak, remoteId](jsi::Runtime&) {
         if (const std::shared_ptr<WorkletsEngine> live = weak.lock()) {
@@ -3304,6 +3319,16 @@ bool WorkletsEngine::isUiPaused() const noexcept {
 }
 
 void WorkletsEngine::runRnJob(RnJob& job) {
+  if (job.kind == RnJobKind::PauseForSync) {
+    if (job.barrier != nullptr) {
+      std::unique_lock<std::mutex> lock(job.barrier->mu);
+      job.barrier->parked = true;
+      job.barrier->cv.notify_one();
+      job.barrier->cv.wait_for(lock, std::chrono::milliseconds(kSyncWaitTimeoutMs),
+                               [&]() { return job.barrier->done; });
+    }
+    return;
+  }
   if (!rn_.valid()) {
     if (job.waiter != nullptr) {
       SyncOutcome outcome;
@@ -3385,11 +3410,11 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
   const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, callee);
   if (payload != nullptr && payload->kind() == SerializableKind::RemoteFunction) {
     return scheduleRnJob(RnJob{RnJobKind::CallRemote, payload, std::move(argsFrame),
-                               payload->remoteId(), nullptr, argumentsPayload});
+                               payload->remoteId(), nullptr, argumentsPayload, nullptr});
   }
   if (payload != nullptr) {
     return scheduleRnJob(RnJob{RnJobKind::CallCallee, payload, std::move(argsFrame), 0, nullptr,
-                               argumentsPayload});
+                               argumentsPayload, nullptr});
   }
   if (!callee.isObject() || !callee.getObject(runtime).isFunction(runtime)) {
     refusals_.fetch_add(1, std::memory_order_acq_rel);
@@ -3407,7 +3432,7 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
                                       static_cast<uint32_t>(rGen.getNumber()));
     }
     return scheduleRnJob(RnJob{RnJobKind::CallRemote, std::move(keepAlive), std::move(argsFrame),
-                               remoteId, nullptr, argumentsPayload});
+                               remoteId, nullptr, argumentsPayload, nullptr});
   }
   if (caller.runtimeId != kRnRuntimeId) {
     if (function.isHostFunction(runtime)) {
@@ -3415,7 +3440,7 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
           mintHostFunction(caller, function.getHostFunction(runtime), std::string());
       if (hostFn != nullptr) {
         return scheduleRnJob(RnJob{RnJobKind::CallCallee, hostFn, std::move(argsFrame), 0, nullptr,
-                                   argumentsPayload});
+                                   argumentsPayload, nullptr});
       }
     }
     std::string fnName;
@@ -3436,7 +3461,7 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
     return false;
   }
   return scheduleRnJob(RnJob{RnJobKind::CallRemote, minted, std::move(argsFrame),
-                             minted->remoteId(), nullptr, argumentsPayload});
+                             minted->remoteId(), nullptr, argumentsPayload, nullptr});
 }
 
 jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
@@ -3493,23 +3518,110 @@ jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
     }
   }
 
-  if (!beginWaitForRn()) {
-    throw jsi::JSError(callerRuntime,
-                       "runOnRNSync: refusing a wait that would deadlock the UI and JS threads");
-  }
-  auto waiter = std::make_shared<SyncWaiter>();
-  const bool scheduled = scheduleRnJob(
-      RnJob{jobKind, workletCallee, argsFrame, remoteId, waiter, argumentsPayload});
-  if (!scheduled) {
+  // Execute on the RN Hermes runtime directly on the calling thread so
+  // `getCurrentThreadId()` matches the caller (UI / Worker / RN) while still
+  // guaranteeing strict mutual exclusion against `mqt_v_js` via `PauseForSync`.
+  auto executeDirectlyOnRn = [&]() -> SyncOutcome {
+    SyncOutcome outcome;
+    if (!rn_.valid()) {
+      outcome.error = "the React Native runtime is gone";
+      return outcome;
+    }
+    jsi::Runtime& rnRuntime = *rn_.runtime;
+    try {
+      jsi::Value result = jsi::Value::undefined();
+      if (jobKind == RnJobKind::CallRemote) {
+        const std::shared_ptr<jsi::Object> fnObj = remoteFunctions_.object(remoteId);
+        if (fnObj == nullptr) {
+          outcome.error = "this remote function was released";
+          return outcome;
+        }
+        if (!fnObj->isFunction(rnRuntime)) {
+          outcome.error = "the remote function is no longer callable";
+          return outcome;
+        }
+        bool decoded = true;
+        jsi::Value decodedArgs = decodeArguments(rn_, argsFrame, decoded);
+        if (!decoded) {
+          outcome.error = "could not decode the arguments of a remote call";
+          return outcome;
+        }
+        const jsi::Array array = decodedArgs.getObject(rnRuntime).getArray(rnRuntime);
+        const size_t count = array.size(rnRuntime);
+        std::vector<jsi::Value> values;
+        values.reserve(count);
+        for (size_t index = 0; index < count; ++index) {
+          values.push_back(array.getValueAtIndex(rnRuntime, index));
+        }
+        result = fnObj->getFunction(rnRuntime).call(
+            rnRuntime, static_cast<const jsi::Value*>(values.data()), values.size());
+      } else {
+        result = callSerializable(rn_, workletCallee, argsFrame);
+      }
+      (void)rnRuntime.drainMicrotasks();
+      outcome.frame = codec_.encode(rn_, result);
+      outcome.ok = outcome.frame != nullptr;
+      if (!outcome.ok) {
+        outcome.error = "could not encode the result";
+      }
+    } catch (const jsi::JSError& jsError) {
+      outcome.error = jsError.getMessage();
+    } catch (const std::exception& exception) {
+      outcome.error = exception.what();
+    }
+    return outcome;
+  };
+
+  const std::thread::id selfTid = std::this_thread::get_id();
+  const bool onRnThread = (selfTid == rnThreadId_);
+  const bool rnWaitingOnUs =
+      (caller.runtimeId >= kFirstWorkerRuntimeId &&
+       rnBlockedInWorkerId_.load(std::memory_order_acquire) == caller.runtimeId);
+
+  SyncOutcome outcome;
+  if (onRnThread || rnWaitingOnUs) {
+    outcome = executeDirectlyOnRn();
+  } else {
+    std::lock_guard<std::mutex> directGuard(rnDirectSyncMu_);
+    if (!beginWaitForRn()) {
+      throw jsi::JSError(callerRuntime,
+                         "runOnRNSync: refusing a wait that would deadlock the UI and JS threads");
+    }
+    auto barrier = std::make_shared<RnSyncBarrier>();
+    const bool scheduled = scheduleRnJob(
+        RnJob{RnJobKind::PauseForSync, nullptr, nullptr, 0, nullptr, nullptr, barrier});
+    if (!scheduled) {
+      endWaitForRn();
+      throw jsi::JSError(callerRuntime, "runOnRNSync: the JS queue refused the call");
+    }
+    bool parked = false;
+    {
+      std::unique_lock<std::mutex> lock(barrier->mu);
+      parked = barrier->cv.wait_for(lock, std::chrono::milliseconds(kSyncWaitTimeoutMs),
+                                    [&]() { return barrier->parked; });
+    }
+    if (!parked) {
+      {
+        std::lock_guard<std::mutex> lock(barrier->mu);
+        barrier->done = true;
+      }
+      barrier->cv.notify_one();
+      endWaitForRn();
+      throw jsi::JSError(callerRuntime, "runOnRNSync: timed out waiting for the JS thread");
+    }
+    struct BarrierRelease {
+      std::shared_ptr<RnSyncBarrier> b;
+      ~BarrierRelease() {
+        {
+          std::lock_guard<std::mutex> lock(b->mu);
+          b->done = true;
+        }
+        b->cv.notify_one();
+      }
+    } releaseGuard{barrier};
+    outcome = executeDirectlyOnRn();
     endWaitForRn();
-    throw jsi::JSError(callerRuntime, "runOnRNSync: the JS queue refused the call");
   }
-  const bool served = waiter->wait(kSyncWaitTimeoutMs);
-  endWaitForRn();
-  if (!served) {
-    throw jsi::JSError(callerRuntime, "runOnRNSync: timed out waiting for the JS thread");
-  }
-  const SyncOutcome outcome = waiter->outcome();
   if (!outcome.ok) {
     throw jsi::JSError(callerRuntime, "runOnRNSync failed: " + outcome.error);
   }
@@ -3591,7 +3703,7 @@ void WorkletsEngine::dispatchRemoteCall(
   }
   if (ownerRuntimeId == kRnRuntimeId) {
     (void)scheduleRnJob(RnJob{RnJobKind::CallRemote, std::move(keepAlive),
-                              std::move(argumentsFrame), remoteId, nullptr, nullptr});
+                              std::move(argumentsFrame), remoteId, nullptr, nullptr, nullptr});
     return;
   }
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
@@ -3744,6 +3856,23 @@ jsi::Value WorkletsEngine::runOnRuntimeSync(RuntimeContext& caller,
                            " does not exist");
   }
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
+  struct RnWorkerBlockGuard {
+    std::atomic<uint32_t>& slot;
+    uint32_t prev{0};
+    bool active{false};
+    RnWorkerBlockGuard(std::atomic<uint32_t>& s, uint32_t workerId, bool enable)
+        : slot(s), active(enable) {
+      if (active) {
+        prev = slot.exchange(workerId, std::memory_order_acq_rel);
+      }
+    }
+    ~RnWorkerBlockGuard() {
+      if (active) {
+        slot.store(prev, std::memory_order_release);
+      }
+    }
+  } workerBlockGuard(rnBlockedInWorkerId_, runtimeId,
+                     std::this_thread::get_id() == rnThreadId_);
   const SyncOutcome outcome =
       host->runSync([self, payload, runtimeId, argsFrame](jsi::Runtime& runtime,
                                                           SyncOutcome& result) {

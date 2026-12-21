@@ -64,6 +64,14 @@ enum class RnJobKind : uint8_t {
   CallCallee = 0,     // call a serializable (a worklet or an owned function)
   CallRemote = 1,     // call a function owned by the JS runtime, by remote id
   ReleaseRemote = 2,  // drop a remote function entry on the JS thread (P4)
+  PauseForSync = 3,   // park the JS thread outside Hermes while UI/Worker runs runOnRNSync
+};
+
+struct RnSyncBarrier {
+  std::mutex mu;
+  std::condition_variable cv;
+  bool parked{false};
+  bool done{false};
 };
 
 // A pending job for the React Native JS thread: values are already encoded in the
@@ -75,6 +83,7 @@ struct RnJob {
   uint32_t remoteId{0};
   std::shared_ptr<SyncWaiter> waiter;  // set for runOnRNSync
   std::shared_ptr<NativeSerializable> argumentsOwner;  // keeps arguments childRefs alive (P4)
+  std::shared_ptr<RnSyncBarrier> barrier{nullptr};     // set for PauseForSync
 };
 
 class WorkletsEngine final : public CodecHost,
@@ -374,6 +383,8 @@ class WorkletsEngine final : public CodecHost,
   std::mutex rnQueueMu_;
   std::vector<RnJob> rnQueue_;
   std::atomic<bool> rnDrainScheduled_{false};
+  std::mutex rnDirectSyncMu_;
+  std::atomic<uint32_t> rnBlockedInWorkerId_{0};
 
   // Cross-runtime wait graph (the platform counterpart of the core's wait-for
   // graph): a wait that would close a cycle is refused instead of hanging.
