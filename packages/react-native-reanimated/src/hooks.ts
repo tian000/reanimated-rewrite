@@ -210,7 +210,6 @@ function createStyleUpdater<Style extends StyleProps>(
     let notifiedUi = false;
     let settlingUiPromise: Promise<unknown> | null = null;
     const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
-    const shouldSyncReact = syncReact || isSettlingAnimation();
     if (!IS_JEST && notifyUi && (isAnimating || changedSinceLastPublish) && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
@@ -235,7 +234,7 @@ function createStyleUpdater<Style extends StyleProps>(
           }
         }
         if (tags.length > 0) {
-          if (shouldSyncReact && typeof worklets.runOnUIAsync === 'function') {
+          if (syncReact && typeof worklets.runOnUIAsync === 'function') {
             settlingUiPromise = worklets.runOnUIAsync(uiNotifyUpdateProps, tags, nextRecord);
           } else {
             worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
@@ -268,7 +267,7 @@ function createStyleUpdater<Style extends StyleProps>(
       for (const subscriber of Array.from(state.subscribers)) {
         subscriber();
       }
-    } else if (shouldSyncReact) {
+    } else if (syncReact) {
       if (settlingUiPromise !== null) {
         settlingUiPromise.then(
           () => {
