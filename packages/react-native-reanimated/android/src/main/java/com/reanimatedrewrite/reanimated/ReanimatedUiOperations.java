@@ -312,10 +312,16 @@ public final class ReanimatedUiOperations {
                     result[0] = String.valueOf(
                         com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getHeight()));
                     break;
-                  case "top":
+                  case "top": {
+                    int[] topBase = VIEW_LAYOUT_BASE.get(view);
+                    int topPx = view.getTop();
+                    if (topBase != null && topBase[1] != Integer.MIN_VALUE) {
+                      topPx -= topBase[1];
+                    }
                     result[0] = String.valueOf(
-                        com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getTop()));
+                        com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(topPx));
                     break;
+                  }
                   case "left":
                     result[0] = String.valueOf(
                         com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(view.getLeft()));

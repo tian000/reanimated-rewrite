@@ -9,6 +9,7 @@
  */
 import type { AnimationObject, Mutable } from './commonTypes';
 import { isColor } from './colors';
+import { dispatchAnimationCallback } from './animations';
 import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { isFrameBatchSettling, markFrameBatchSettling } from './mappers';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
@@ -303,7 +304,7 @@ function driveAnimation<Value>(
       pendingStepCallback();
     }
     if (finished) {
-      animation.callback?.(true, animation.current as never);
+      dispatchAnimationCallback(animation.callback, true, animation.current as never);
     }
     return !finished;
   });
@@ -331,7 +332,7 @@ function startAnimation<Value>(mutable: Mutable<Value>, animation: AnimationObje
   const previous = (mutable._animation ?? null) as AnimationObject | null;
   if (previous !== null && previous !== animation) {
     previous.cancelled = true;
-    previous.callback?.(false, mutable._value as never);
+    dispatchAnimationCallback(previous.callback, false, mutable._value as never);
   }
   const hasNativeUi =
     !IS_JEST &&

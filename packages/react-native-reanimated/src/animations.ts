@@ -137,6 +137,53 @@ export function hydrateUiAnimSpec(
   return withTiming(spec.toValue as AnimatableValue, config, callback);
 }
 
+export function dispatchAnimationCallback(
+  callback: AnimationCallback | undefined,
+  finished: boolean,
+  current: AnimatableValue
+): void {
+  if (typeof callback !== 'function') {
+    return;
+  }
+  if (!IS_JEST && '__workletHash' in callback) {
+    const closure = (callback as unknown as { __closure?: Record<string, unknown> }).__closure;
+    const closureVals =
+      closure !== undefined && closure !== null && typeof closure === 'object'
+        ? Object.values(closure)
+        : [];
+    const startsAnimation = closureVals.some(
+      (v) =>
+        v === withTiming ||
+        v === withSpring ||
+        v === withDecay ||
+        v === withSequence ||
+        v === withRepeat ||
+        v === withDelay
+    );
+    if (!startsAnimation) {
+      const worklets = getStaticWorkletsBridge();
+      if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+        worklets.scheduleOnUI(callback as unknown as (...a: unknown[]) => void, finished, current);
+        return;
+      }
+    }
+  }
+  callback(finished, current as never);
+}
+
+function getStaticWorkletsBridge(): {
+  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+} | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('react-native-worklets') as {
+      scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+    };
+  } catch {
+    return null;
+  }
+}
+
 export { cancelAnimation };
 
 /** Upper bounds (TigerStyle: explicit, constexpr-like ceilings). */
@@ -1101,6 +1148,16 @@ export function withSequence<T extends AnimatableValue>(
     ...first,
     isHigherOrder: true,
     reduceMotion: getReduceMotionForAnimation(reduceMotion) ?? first?.reduceMotion,
+    callback(finished?: boolean, current?: AnimatableValue) {
+      if (finished) {
+        return;
+      }
+      const seq = wrapped as unknown as SequenceAnimation;
+      const startIdx = typeof seq.animationIndex === 'number' ? seq.animationIndex : 0;
+      for (let i = startIdx; i < animations.length; i += 1) {
+        dispatchAnimationCallback(animations[i]?.callback, false, current as AnimatableValue);
+      }
+    },
     onStart(nextAnimation, current, timestamp, previousAnimation) {
       const sequence = nextAnimation as SequenceAnimation;
       sequence.animationIndex = 0;
@@ -1129,10 +1186,10 @@ export function withSequence<T extends AnimatableValue>(
       if (typeof stepCb === 'function') {
         if (!IS_JEST && !isMockedAnimationTimer()) {
           setTimeout(() => {
-            stepCb(true, stepVal as never);
+            dispatchAnimationCallback(stepCb, true, stepVal as AnimatableValue);
           }, 4);
         } else {
-          stepCb(true, stepVal as never);
+          dispatchAnimationCallback(stepCb, true, stepVal as AnimatableValue);
         }
       }
       sequence.animationIndex += 1;
