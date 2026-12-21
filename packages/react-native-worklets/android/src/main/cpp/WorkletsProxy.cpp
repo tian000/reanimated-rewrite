@@ -763,7 +763,7 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
       }
       const std::shared_ptr<NativeSerializable> encoded = engine->encodeValue(context, next);
       if (encoded != nullptr && encoded->payload() != nullptr) {
-        slot->write(encoded->payload());
+        slot->write(encoded->payload(), encoded);
       }
       return jsi::Value::undefined();
     }

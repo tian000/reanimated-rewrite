@@ -2886,9 +2886,9 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
       slot->writeBool(next.getBool());
       return;
     }
-    std::shared_ptr<const reanimated_core::Frame> frame = engine.codec_.encode(context, next);
-    if (frame != nullptr) {
-      slot->write(std::move(frame));
+    std::shared_ptr<NativeSerializable> encoded = engine.encodeValue(context, next);
+    if (encoded != nullptr && encoded->payload() != nullptr) {
+      slot->write(encoded->payload(), std::move(encoded));
     }
   };
   const auto writeValue = [weak, slot, runtimeId, readValue, publishValue](

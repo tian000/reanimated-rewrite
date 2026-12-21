@@ -88,8 +88,10 @@ class SynchronizableSlot {
   SynchronizableValue takeDirty();
   // Reads the value without touching the dirty flag (getBlocking semantics).
   SynchronizableValue read();
-  // Publishes a new value and marks it dirty.
-  void write(std::shared_ptr<const reanimated_core::Frame> next);
+  // Publishes a new value and marks it dirty. `owner` (optional) keeps any
+  // HandleRef childRefs encoded inside `next` alive until overwritten (P4).
+  void write(std::shared_ptr<const reanimated_core::Frame> next,
+             std::shared_ptr<NativeSerializable> owner = nullptr);
   void writeNumber(double value);
   void writeBool(bool value);
 
@@ -111,6 +113,7 @@ class SynchronizableSlot {
   double numberValue_{0.0};
   bool boolValue_{false};
   std::shared_ptr<const reanimated_core::Frame> frame_;
+  std::shared_ptr<NativeSerializable> frameOwner_;
   bool dirty_{true};
   bool isFixed_{false};
   std::thread::id lockOwner_{};

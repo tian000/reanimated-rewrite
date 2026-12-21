@@ -85,34 +85,52 @@ SynchronizableValue SynchronizableSlot::read() {
   return SynchronizableValue{scalarKind_, numberValue_, boolValue_, frame_};
 }
 
-void SynchronizableSlot::write(std::shared_ptr<const reanimated_core::Frame> next) {
+void SynchronizableSlot::write(std::shared_ptr<const reanimated_core::Frame> next,
+                               std::shared_ptr<NativeSerializable> owner) {
   RW_ASSERT(next != nullptr);
-  std::unique_lock<std::mutex> guard(mu_);
-  waitUntilUnlockedLocked(guard);
-  scalarKind_ = SynchronizableScalarKind::Frame;
-  frame_ = std::move(next);
-  dirty_ = true;
-  writes_ += 1;
+  std::shared_ptr<NativeSerializable> droppedOwner;
+  {
+    std::unique_lock<std::mutex> guard(mu_);
+    waitUntilUnlockedLocked(guard);
+    scalarKind_ = SynchronizableScalarKind::Frame;
+    frame_ = std::move(next);
+    droppedOwner = std::move(frameOwner_);
+    frameOwner_ = std::move(owner);
+    dirty_ = true;
+    writes_ += 1;
+  }
+  // P5: release previous owner outside mu_.
+  droppedOwner.reset();
 }
 
 void SynchronizableSlot::writeNumber(double value) {
-  std::unique_lock<std::mutex> guard(mu_);
-  waitUntilUnlockedLocked(guard);
-  scalarKind_ = SynchronizableScalarKind::Number;
-  numberValue_ = value;
-  frame_.reset();
-  dirty_ = true;
-  writes_ += 1;
+  std::shared_ptr<NativeSerializable> droppedOwner;
+  {
+    std::unique_lock<std::mutex> guard(mu_);
+    waitUntilUnlockedLocked(guard);
+    scalarKind_ = SynchronizableScalarKind::Number;
+    numberValue_ = value;
+    frame_.reset();
+    droppedOwner = std::move(frameOwner_);
+    dirty_ = true;
+    writes_ += 1;
+  }
+  droppedOwner.reset();
 }
 
 void SynchronizableSlot::writeBool(bool value) {
-  std::unique_lock<std::mutex> guard(mu_);
-  waitUntilUnlockedLocked(guard);
-  scalarKind_ = SynchronizableScalarKind::Bool;
-  boolValue_ = value;
-  frame_.reset();
-  dirty_ = true;
-  writes_ += 1;
+  std::shared_ptr<NativeSerializable> droppedOwner;
+  {
+    std::unique_lock<std::mutex> guard(mu_);
+    waitUntilUnlockedLocked(guard);
+    scalarKind_ = SynchronizableScalarKind::Bool;
+    boolValue_ = value;
+    frame_.reset();
+    droppedOwner = std::move(frameOwner_);
+    dirty_ = true;
+    writes_ += 1;
+  }
+  droppedOwner.reset();
 }
 
 bool SynchronizableSlot::lock() {

@@ -807,6 +807,7 @@ jsi::Value WorkletsCodec::readReference(RuntimeContext& context, FrameReader& re
   if (serializable == nullptr) {
     // A reference whose payload was dropped must not turn into `undefined`
     // silently: the caller reports it.
+    android::logWarn("readReference: stale handle slot=%u gen=%u kind=%u", slot, generation, kind);
     ok = false;
     return jsi::Value::undefined();
   }
