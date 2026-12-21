@@ -18,7 +18,7 @@ import {
   maybeBuild,
 } from './layoutAnimations';
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
-import { findNodeHandle } from './platformFunctions';
+import { dispatchCommand, findNodeHandle } from './platformFunctions';
 import { logger } from './logger';
 
 function uiUpdateEnteringProps(tag: number, updates: Record<string, unknown>): void {
@@ -739,6 +739,9 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
         unsubscribes.push(() => mutable.removeListener(listenerId));
       }
       configureLayoutAnimations(viewTagOf(hostRef.current) ?? -1, props);
+      if (mountedTag !== null && typeof props.onScroll === 'function') {
+        dispatchCommand(mountedTag as never, '__reanimatedAttachScroll', []);
+      }
       return () => {
         for (const unsubscribe of unsubscribes) {
           unsubscribe();

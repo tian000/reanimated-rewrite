@@ -163,6 +163,34 @@ public final class ReanimatedUiOperations {
     if (uiManager == null || commandName == null) {
       return false;
     }
+    if ("__reanimatedAttachScroll".equals(commandName)) {
+      final ReactApplicationContext context = sContext;
+      if (context == null) {
+        return false;
+      }
+      Runnable attach =
+          () -> {
+            try {
+              android.view.View view = uiManager.resolveView(viewTag);
+              if (view != null) {
+                view.setOnScrollChangeListener(
+                    (v, scrollX, scrollY, oldScrollX, oldScrollY) ->
+                        nativeDispatchScrollEvent(
+                            viewTag,
+                            com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(scrollX),
+                            com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(scrollY)));
+              }
+            } catch (RuntimeException ignored) {
+              // View may not be mounted yet or already detached.
+            }
+          };
+      if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        attach.run();
+      } else {
+        context.runOnUiQueueThread(attach);
+      }
+      return true;
+    }
     try {
       WritableArray args = toArray(argsJson == null ? "[]" : argsJson);
       uiManager.dispatchCommand(viewTag, commandName, args);

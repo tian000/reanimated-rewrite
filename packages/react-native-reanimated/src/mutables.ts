@@ -8,6 +8,7 @@
  * `withTiming`/`withSpring`/... assignments.
  */
 import type { AnimationObject, Mutable } from './commonTypes';
+import { isColor } from './colors';
 import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { emitWrite, recordRead } from './internal/subscribers';
@@ -316,6 +317,13 @@ function startAnimation<Value>(mutable: Mutable<Value>, animation: AnimationObje
     notifyListeners(mutable);
     emitWrite(mutable);
     animation.callback?.(true, mutable._value as never);
+    return;
+  }
+  if (
+    typeof mutable._value === 'string' &&
+    isColor(mutable._value) &&
+    typeof animation.toValue === 'number'
+  ) {
     return;
   }
   const previous = (mutable._animation ?? null) as AnimationObject | null;

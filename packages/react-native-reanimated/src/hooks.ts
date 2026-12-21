@@ -379,6 +379,61 @@ export function useAnimatedStyle<Style extends StyleProps>(
   }
   const state = stateRef.current;
 
+  const uiStyleIdRef = React.useRef<number>(-1);
+  if (uiStyleIdRef.current < 0) {
+    uiStyleIdRef.current = nextScrollHandlerId;
+    nextScrollHandlerId += 1;
+  }
+  const uiStyleId = uiStyleIdRef.current;
+
+  React.useEffect(() => {
+    if (IS_JEST || !('__workletHash' in updater)) {
+      return undefined;
+    }
+    const worklets = getNativeWorkletsBridge();
+    if (worklets === null || typeof worklets.scheduleOnUI !== 'function') {
+      return undefined;
+    }
+    const closure = (updater as unknown as { __closure?: Record<string, unknown> }).__closure;
+    const hasSharedValueDep =
+      typeof closure === 'object' &&
+      closure !== null &&
+      Object.values(closure).some(
+        (v) => v !== null && typeof v === 'object' && '_isReanimatedSharedValue' in (v as object)
+      );
+    if (!hasSharedValueDep) {
+      return undefined;
+    }
+    worklets.scheduleOnUI(
+      (id: number, fn: () => unknown) => {
+        'worklet';
+        const g = globalThis as unknown as {
+          __reanimatedScrollStyleUpdaters?: Record<number, () => unknown>;
+        };
+        if (g.__reanimatedScrollStyleUpdaters === undefined) {
+          g.__reanimatedScrollStyleUpdaters = {};
+        }
+        g.__reanimatedScrollStyleUpdaters[id] = fn;
+      },
+      uiStyleId,
+      updater as unknown as () => unknown
+    );
+    return () => {
+      const cleanupWorklets = getNativeWorkletsBridge();
+      if (cleanupWorklets !== null && typeof cleanupWorklets.scheduleOnUI === 'function') {
+        cleanupWorklets.scheduleOnUI((id: number) => {
+          'worklet';
+          const g = globalThis as unknown as {
+            __reanimatedScrollStyleUpdaters?: Record<number, unknown>;
+          };
+          if (g.__reanimatedScrollStyleUpdaters !== undefined) {
+            delete g.__reanimatedScrollStyleUpdaters[id];
+          }
+        }, uiStyleId);
+      }
+    };
+  }, [uiStyleId, dependenciesKey(dependencies)]);
+
   React.useEffect(() => {
     const styleUpdater =
       state.handle.styleUpdaterContainer.current ?? createStyleUpdater(state, updater);
@@ -892,6 +947,20 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
               const entry = map[Number(keys[i])];
               if (entry !== undefined && typeof entry.cb === 'function') {
                 entry.cb(event, entry.ctx);
+              }
+            }
+            const styleMap = (
+              uiGlobal as unknown as {
+                __reanimatedScrollStyleUpdaters?: Record<number, () => unknown>;
+              }
+            ).__reanimatedScrollStyleUpdaters;
+            if (styleMap !== undefined) {
+              const sKeys = Object.keys(styleMap);
+              for (let j = 0; j < sKeys.length; j += 1) {
+                const sFn = styleMap[Number(sKeys[j])];
+                if (typeof sFn === 'function') {
+                  sFn();
+                }
               }
             }
           };
