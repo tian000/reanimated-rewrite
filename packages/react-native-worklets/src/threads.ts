@@ -168,11 +168,26 @@ function uiAsyncRunner(
   reject: (error: unknown) => void
 ): void {
   'worklet';
+  const proxy = (
+    globalThis as unknown as {
+      __workletsModuleProxy?: {
+        scheduleOnRNDirect?: (fn: unknown, a0: unknown) => void;
+      };
+    }
+  ).__workletsModuleProxy;
   try {
     const res = fn(...args);
-    scheduleOnRN(resolve, res);
+    if (proxy !== undefined && typeof proxy.scheduleOnRNDirect === 'function') {
+      proxy.scheduleOnRNDirect(resolve, res);
+    } else {
+      resolve(res);
+    }
   } catch (error) {
-    scheduleOnRN(reject, error);
+    if (proxy !== undefined && typeof proxy.scheduleOnRNDirect === 'function') {
+      proxy.scheduleOnRNDirect(reject, error);
+    } else {
+      reject(error);
+    }
   }
 }
 
