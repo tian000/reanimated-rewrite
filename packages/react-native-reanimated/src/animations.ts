@@ -732,6 +732,24 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
           return false;
         }
         const prevPos = nextAnimation.current as number;
+        const rbState = nextAnimation as unknown as {
+          __rubberBandBound?: number;
+        };
+        if (
+          clampRange !== undefined &&
+          clampRange.length === 2 &&
+          userConfig.rubberBandEffect &&
+          rbState.__rubberBandBound !== undefined
+        ) {
+          const [min, max] = clampRange;
+          if (prevPos >= min && prevPos <= max) {
+            nextAnimation.current = rbState.__rubberBandBound;
+            nextAnimation.toValue = rbState.__rubberBandBound;
+            nextAnimation.velocity = 0;
+            nextAnimation.startTime = 0;
+            return true;
+          }
+        }
         let springAccel = 0;
         let prevOvershoot = 0;
         if (clampRange !== undefined && clampRange.length === 2 && userConfig.rubberBandEffect) {
@@ -739,9 +757,11 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
           if (prevPos < min) {
             prevOvershoot = min - prevPos;
             springAccel = prevOvershoot * rubberBandFactor;
+            rbState.__rubberBandBound = min;
           } else if (prevPos > max) {
             prevOvershoot = max - prevPos;
             springAccel = prevOvershoot * rubberBandFactor;
+            rbState.__rubberBandBound = max;
           }
         }
         const kv = Math.exp(-(1 - deceleration) * (elapsed / 10));
@@ -765,20 +785,10 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
               return true;
             }
           } else {
-            // Rubber-band spring returning across the clamp boundary snaps and finishes.
-            if (prevPos > max && position <= max) {
-              nextAnimation.current = max;
-              nextAnimation.toValue = max;
-              nextAnimation.velocity = 0;
-              nextAnimation.startTime = 0;
-              return true;
-            }
-            if (prevPos < min && position >= min) {
-              nextAnimation.current = min;
-              nextAnimation.toValue = min;
-              nextAnimation.velocity = 0;
-              nextAnimation.startTime = 0;
-              return true;
+            if (position < min) {
+              rbState.__rubberBandBound = min;
+            } else if (position > max) {
+              rbState.__rubberBandBound = max;
             }
           }
           nextAnimation.toValue = position;
