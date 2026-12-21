@@ -30,11 +30,7 @@ export function getViewProp<T>(
   propName: string,
   component?: unknown
 ): Promise<T> {
-  if (
-    (propName === 'top' || propName === 'left') &&
-    component !== undefined &&
-    component !== null
-  ) {
+  if (propName === 'top' && component !== undefined && component !== null) {
     const comp = component as {
       measure?: (
         cb: (x: number, y: number, w: number, h: number, pageX: number, pageY: number) => void

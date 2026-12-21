@@ -19,169 +19,27 @@ import type {
   Timestamp,
 } from './commonTypes';
 import { ReduceMotion } from './commonTypes';
-import { Easing, resolveEasing } from './easing';
+import { Easing, extractUiEasingSpec, resolveEasing } from './easing';
 import { isColor } from './colors';
 import { interpolateColor } from './interpolateColor';
-import { IS_JEST, tryRequire } from './internal/runtime';
-import { enqueueAfterTick, isMockedAnimationTimer } from './internal/frameLoop';
 import { isAnimationObject } from './mutables';
+import type { UiAnimDescriptor, UiRuntimeApi } from './internal/uiEngine';
 import { getReduceMotionForAnimation } from './reducedMotion';
 import { logger } from './logger';
 import { cancelAnimation } from './mutables';
 
-export interface UiAnimSpec {
-  readonly __reanimatedUiAnimSpec: true;
-  readonly kind: 'timing' | 'delay';
-  readonly toValue?: AnimatableValue;
-  readonly duration?: number;
-  readonly reduceMotion?: ReduceMotion;
-  readonly cbId?: number;
-  readonly delayMs?: number;
-  readonly delayedAnimation?: unknown;
+function attachUiDesc<T>(anim: T, desc: UiAnimDescriptor): T {
+  if (anim !== null && typeof anim === 'object') {
+    (anim as unknown as { __uiAnimDesc?: UiAnimDescriptor }).__uiAnimDesc = desc;
+  }
+  return anim;
 }
 
-export function isUiAnimSpec(value: unknown): value is UiAnimSpec {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    (value as { __reanimatedUiAnimSpec?: unknown }).__reanimatedUiAnimSpec === true
-  );
-}
-
-function invokeUiAnimCallback(cbId: number, finished: boolean, current: AnimatableValue): void {
-  'worklet';
-  const g = globalThis as unknown as {
-    __reanimatedUiCbs?: Record<number, AnimationCallback>;
-  };
-  const cb = g.__reanimatedUiCbs?.[cbId];
-  if (g.__reanimatedUiCbs !== undefined) {
-    delete g.__reanimatedUiCbs[cbId];
+function getUiDesc(anim: unknown): UiAnimDescriptor | undefined {
+  if (anim !== null && typeof anim === 'object') {
+    return (anim as { __uiAnimDesc?: UiAnimDescriptor }).__uiAnimDesc;
   }
-  if (typeof cb === 'function') {
-    cb(finished, current);
-  }
-}
-
-export function uiWithTiming(
-  toValue: AnimatableValue,
-  userConfig?: TimingConfig,
-  callback?: AnimationCallback
-): UiAnimSpec {
-  'worklet';
-  const g = globalThis as unknown as {
-    __reanimatedUiCbs?: Record<number, AnimationCallback>;
-    __reanimatedNextUiCbId?: number;
-  };
-  let cbId = -1;
-  if (typeof callback === 'function') {
-    if (g.__reanimatedUiCbs === undefined) {
-      g.__reanimatedUiCbs = {};
-    }
-    cbId = (g.__reanimatedNextUiCbId ?? 0) + 1;
-    g.__reanimatedNextUiCbId = cbId;
-    g.__reanimatedUiCbs[cbId] = callback;
-  }
-  return {
-    __reanimatedUiAnimSpec: true,
-    kind: 'timing',
-    toValue,
-    duration: userConfig?.duration,
-    reduceMotion: userConfig?.reduceMotion,
-    cbId,
-  };
-}
-
-export function uiWithDelay(
-  delayMs: number,
-  delayedAnimation: unknown,
-  reduceMotion?: ReduceMotion
-): UiAnimSpec {
-  'worklet';
-  return {
-    __reanimatedUiAnimSpec: true,
-    kind: 'delay',
-    delayMs,
-    delayedAnimation,
-    reduceMotion,
-  };
-}
-
-export function hydrateUiAnimSpec(
-  spec: UiAnimSpec,
-  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void
-): AnimatableValue {
-  if (spec.kind === 'delay') {
-    const inner = isUiAnimSpec(spec.delayedAnimation)
-      ? hydrateUiAnimSpec(spec.delayedAnimation, scheduleOnUI)
-      : (spec.delayedAnimation as AnimatableValue);
-    return withDelay(spec.delayMs ?? 0, inner, spec.reduceMotion);
-  }
-  const cbId = spec.cbId ?? -1;
-  let callback: AnimationCallback | undefined;
-  if (cbId > 0 && typeof scheduleOnUI === 'function') {
-    const proxyCb: AnimationCallback = (finished?: boolean, current?: AnimatableValue): void => {
-      scheduleOnUI(
-        invokeUiAnimCallback,
-        cbId,
-        Boolean(finished),
-        current as AnimatableValue
-      );
-    };
-    (proxyCb as unknown as { __uiCallbackProxy: true }).__uiCallbackProxy = true;
-    callback = proxyCb;
-  }
-  const config: TimingConfig | undefined =
-    spec.duration !== undefined || spec.reduceMotion !== undefined
-      ? { duration: spec.duration, reduceMotion: spec.reduceMotion }
-      : undefined;
-  return withTimingImpl(spec.toValue as AnimatableValue, config, callback);
-}
-
-export function dispatchAnimationCallback(
-  callback: AnimationCallback | undefined,
-  finished: boolean,
-  current: AnimatableValue
-): void {
-  if (typeof callback !== 'function') {
-    return;
-  }
-  if (!IS_JEST && '__workletHash' in callback) {
-    const closure = (callback as unknown as { __closure?: Record<string, unknown> }).__closure;
-    const closureVals =
-      closure !== undefined && closure !== null && typeof closure === 'object'
-        ? Object.values(closure)
-        : [];
-    const startsAnimation = closureVals.some(
-      (v) =>
-        v === withTiming ||
-        v === withSpring ||
-        v === withDecay ||
-        v === withSequence ||
-        v === withRepeat ||
-        v === withDelay
-    );
-    if (!startsAnimation) {
-      const worklets = getStaticWorkletsBridge();
-      if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
-        worklets.scheduleOnUI(callback as unknown as (...a: unknown[]) => void, finished, current);
-        return;
-      }
-    }
-  }
-  callback(finished, current as never);
-}
-
-function getStaticWorkletsBridge(): {
-  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
-} | null {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    return require('react-native-worklets') as {
-      scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
-    };
-  } catch {
-    return null;
-  }
+  return undefined;
 }
 
 export { cancelAnimation };
@@ -584,7 +442,41 @@ const withTimingImpl = <T extends AnimatableValue>(
   });
 };
 
-export const withTiming: withTimingType = withTimingImpl;
+export const withTiming: withTimingType = <T extends AnimatableValue>(
+  toValue: T,
+  userConfig?: TimingConfig,
+  callback?: AnimationCallback
+): T => {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi !== undefined) {
+    return g.__reanimatedUi.withTiming(
+      toValue,
+      userConfig as Record<string, unknown> | undefined,
+      callback
+    ) as T;
+  }
+  const anim = withTimingImpl(toValue, userConfig, callback);
+  const easingSpec = extractUiEasingSpec(userConfig?.easing);
+  const rawEasing = userConfig?.easing;
+  const easingFn =
+    easingSpec === undefined && typeof rawEasing === 'function' && '__workletHash' in rawEasing
+      ? rawEasing
+      : undefined;
+  return attachUiDesc(anim, {
+    __uiAnimDesc: true,
+    type: 'timing',
+    toValue,
+    config:
+      userConfig !== undefined
+        ? { duration: userConfig.duration, reduceMotion: userConfig.reduceMotion }
+        : undefined,
+    easingSpec,
+    easingFn,
+    callback,
+    reduceMotion: getReduceMotionForAnimation(userConfig?.reduceMotion),
+  });
+};
 
 /* ------------------------------------------------------------------------- */
 /* Spring                                                                     */
@@ -852,7 +744,30 @@ const withSpringImpl = <T extends AnimatableValue>(
   });
 };
 
-export const withSpring: withSpringType = withSpringImpl;
+export const withSpring: withSpringType = <T extends AnimatableValue>(
+  toValue: T,
+  userConfig?: SpringConfig,
+  callback?: AnimationCallback
+): T => {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi !== undefined) {
+    return g.__reanimatedUi.withSpring(
+      toValue,
+      userConfig as Record<string, unknown> | undefined,
+      callback
+    ) as T;
+  }
+  const anim = withSpringImpl(toValue, userConfig, callback);
+  return attachUiDesc(anim, {
+    __uiAnimDesc: true,
+    type: 'spring',
+    toValue,
+    config: userConfig as Record<string, unknown> | undefined,
+    callback,
+    reduceMotion: getReduceMotionForAnimation(userConfig?.reduceMotion),
+  });
+};
 
 /* ------------------------------------------------------------------------- */
 /* Decay                                                                      */
@@ -1002,7 +917,27 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
   }) as unknown as number;
 };
 
-export const withDecay: withDecayType = withDecayImpl;
+export const withDecay: withDecayType = (
+  userConfig?: DecayConfig,
+  callback?: AnimationCallback
+): number => {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi !== undefined) {
+    return g.__reanimatedUi.withDecay(
+      userConfig as Record<string, unknown> | undefined,
+      callback
+    ) as number;
+  }
+  const anim = withDecayImpl(userConfig ?? {}, callback);
+  return attachUiDesc(anim, {
+    __uiAnimDesc: true,
+    type: 'decay',
+    config: userConfig as Record<string, unknown> | undefined,
+    callback,
+    reduceMotion: getReduceMotionForAnimation(userConfig?.reduceMotion),
+  });
+};
 
 /* ------------------------------------------------------------------------- */
 /* Higher-order modifiers                                                     */
@@ -1066,7 +1001,29 @@ const withDelayImpl = <T extends AnimatableValue>(
   return wrapped as unknown as T;
 };
 
-export const withDelay: withDelayType = withDelayImpl;
+export const withDelay: withDelayType = <T extends AnimatableValue>(
+  delayMs: number,
+  delayedAnimation: T,
+  reduceMotion?: ReduceMotion
+): T => {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi !== undefined) {
+    return g.__reanimatedUi.withDelay(delayMs, delayedAnimation, reduceMotion) as T;
+  }
+  const anim = withDelayImpl(delayMs, delayedAnimation, reduceMotion);
+  const inner = getUiDesc(delayedAnimation);
+  if (inner !== undefined) {
+    attachUiDesc(anim, {
+      __uiAnimDesc: true,
+      type: 'delay',
+      delayMs,
+      inner,
+      reduceMotion: getReduceMotionForAnimation(reduceMotion),
+    });
+  }
+  return anim;
+};
 
 export interface RepeatAnimation extends Animation<RepeatAnimation>, HigherOrderAnimation {
   reps: number;
@@ -1134,21 +1091,45 @@ const withRepeatImpl = <T extends AnimatableValue>(
   return wrapped as unknown as T;
 };
 
-export const withRepeat: withRepeatType = withRepeatImpl;
+export const withRepeat: withRepeatType = <T extends AnimatableValue>(
+  animation: T,
+  numberOfReps = 2,
+  reverse = false,
+  callback?: AnimationCallback,
+  reduceMotion?: ReduceMotion
+): T => {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi !== undefined) {
+    return g.__reanimatedUi.withRepeat(
+      animation,
+      numberOfReps,
+      reverse,
+      callback,
+      reduceMotion
+    ) as T;
+  }
+  const anim = withRepeatImpl(animation, numberOfReps, reverse, callback, reduceMotion);
+  const inner = getUiDesc(animation);
+  if (inner !== undefined) {
+    attachUiDesc(anim, {
+      __uiAnimDesc: true,
+      type: 'repeat',
+      inner,
+      numberOfReps,
+      reverse,
+      callback,
+      reduceMotion: getReduceMotionForAnimation(reduceMotion),
+    });
+  }
+  return anim;
+};
 
 export interface SequenceAnimation extends Animation<SequenceAnimation>, HigherOrderAnimation {
   animationIndex: number;
 }
 
-/** Runs animations one after another. */
-export function withSequence<T extends AnimatableValue>(
-  _reduceMotion: ReduceMotion,
-  ...animations: T[]
-): T;
-export function withSequence<T extends AnimatableValue>(...animations: T[]): T;
-export function withSequence<T extends AnimatableValue>(
-  ...args: unknown[]
-): T {
+function withSequenceImpl<T extends AnimatableValue>(...args: unknown[]): T {
   const hasReduceMotion = typeof args[0] === 'string' && args.length > 1;
   const reduceMotion = hasReduceMotion ? (args[0] as ReduceMotion) : undefined;
   const animations = (hasReduceMotion ? args.slice(1) : args) as unknown as AnimationObject[];
@@ -1164,7 +1145,7 @@ export function withSequence<T extends AnimatableValue>(
       const seq = wrapped as unknown as SequenceAnimation;
       const startIdx = typeof seq.animationIndex === 'number' ? seq.animationIndex : 0;
       for (let i = startIdx; i < animations.length; i += 1) {
-        dispatchAnimationCallback(animations[i]?.callback, false, current as AnimatableValue);
+        animations[i]?.callback?.(false, current as never);
       }
     },
     onStart(nextAnimation, current, timestamp, previousAnimation) {
@@ -1193,17 +1174,7 @@ export function withSequence<T extends AnimatableValue>(
       const stepCb = active.callback;
       const stepVal = active.current;
       if (typeof stepCb === 'function') {
-        if (!IS_JEST && !isMockedAnimationTimer()) {
-          setTimeout(() => {
-            dispatchAnimationCallback(stepCb, true, stepVal as AnimatableValue);
-          }, 4);
-        } else if (!IS_JEST) {
-          enqueueAfterTick(() => {
-            dispatchAnimationCallback(stepCb, true, stepVal as AnimatableValue);
-          });
-        } else {
-          dispatchAnimationCallback(stepCb, true, stepVal as AnimatableValue);
-        }
+        stepCb(true, stepVal as never);
       }
       sequence.animationIndex += 1;
       const next = animations[sequence.animationIndex];
@@ -1215,7 +1186,40 @@ export function withSequence<T extends AnimatableValue>(
       return false;
     },
   };
+  const uiAnims: UiAnimDescriptor[] = [];
+  let allDescs = animations.length > 0;
+  for (let i = 0; i < animations.length; i += 1) {
+    const d = getUiDesc(animations[i]);
+    if (d === undefined) {
+      allDescs = false;
+      break;
+    }
+    uiAnims.push(d);
+  }
+  if (allDescs) {
+    attachUiDesc(wrapped, {
+      __uiAnimDesc: true,
+      type: 'sequence',
+      animations: uiAnims,
+      reduceMotion: getReduceMotionForAnimation(reduceMotion),
+    });
+  }
   return wrapped as unknown as T;
+}
+
+/** Runs animations one after another. */
+export function withSequence<T extends AnimatableValue>(
+  _reduceMotion: ReduceMotion,
+  ...animations: T[]
+): T;
+export function withSequence<T extends AnimatableValue>(...animations: T[]): T;
+export function withSequence<T extends AnimatableValue>(...args: unknown[]): T {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi !== undefined) {
+    return g.__reanimatedUi.withSequence(...args) as T;
+  }
+  return withSequenceImpl(...args);
 }
 
 export interface ClampAnimation extends Animation<AnimationObject>, HigherOrderAnimation {
@@ -1262,7 +1266,28 @@ function clampValue<T extends number | string>(value: unknown, config: { min?: T
   return value;
 }
 
-export const withClamp: withClampType = withClampImpl;
+export const withClamp: withClampType = <T extends number | string>(
+  config: { min?: T; max?: T },
+  clampedAnimation: T
+): T => {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi !== undefined) {
+    return g.__reanimatedUi.withClamp(config as Record<string, unknown>, clampedAnimation) as T;
+  }
+  const anim = withClampImpl(config, clampedAnimation);
+  const inner = getUiDesc(clampedAnimation);
+  if (inner !== undefined) {
+    attachUiDesc(anim, {
+      __uiAnimDesc: true,
+      type: 'clamp',
+      min: config.min,
+      max: config.max,
+      inner,
+    });
+  }
+  return anim;
+};
 
 /* ------------------------------------------------------------------------- */
 /* Style animations                                                           */
@@ -1316,24 +1341,7 @@ function stepStyleAnimations(
     if (done) {
       style.finished = true;
       if (!('animationIndex' in style) && typeof style.callback === 'function') {
-        const cb = style.callback;
-        const val = style.current;
-        if ('__uiCallbackProxy' in cb) {
-          cb(true, val as never);
-        } else if ('__workletHash' in cb) {
-          const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
-          const worklets =
-            g.__workletsModuleProxy !== undefined
-              ? tryRequire<{
-                  scheduleOnUI?: (fn: unknown, ...a: unknown[]) => void;
-                }>('react-native-worklets')
-              : null;
-          if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
-            worklets.scheduleOnUI(cb, true, val);
-          } else {
-            cb(true, val as never);
-          }
-        }
+        style.callback(true, style.current as never);
       }
     }
     return done;

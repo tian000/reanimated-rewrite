@@ -6,19 +6,27 @@
  * host runtime.
  */
 import type { EasingFunction, EasingFunctionFactory } from './commonTypes';
+import type { UiEasingSpec } from './internal/uiEngine';
 
 export const EasingNameSymbol = Symbol('ReanimatedEasingName');
 
-type NamedEasing = EasingFunction & { [EasingNameSymbol]?: string };
+type NamedEasing = EasingFunction & {
+  [EasingNameSymbol]?: string;
+  __uiEasingSpec?: UiEasingSpec;
+};
 
-function named(easing: EasingFunction, name: string): NamedEasing {
+function named(easing: EasingFunction, name: string, spec?: UiEasingSpec): NamedEasing {
   const namedEasing = easing as NamedEasing;
   namedEasing[EasingNameSymbol] = name;
+  if (spec !== undefined) {
+    namedEasing.__uiEasingSpec = spec;
+  }
   return namedEasing;
 }
 
 /** `f(t) = t`. */
 function linear(t: number): number {
+  'worklet';
   return t;
 }
 
@@ -75,31 +83,43 @@ function ease(t: number): number {
 
 /** `f(t) = t * t`. */
 function quad(t: number): number {
+  'worklet';
   return t * t;
 }
 
 /** `f(t) = t * t * t`. */
 function cubic(t: number): number {
+  'worklet';
   return t * t * t;
 }
 
 /** `f(t) = t^power`. */
 function poly(power: number): EasingFunction {
-  return named((t: number) => Math.pow(t, power), `poly(${power})`);
+  return named(
+    (t: number) => {
+      'worklet';
+      return Math.pow(t, power);
+    },
+    `poly(${power})`,
+    { kind: 'poly', n: power }
+  );
 }
 
 /** `f(t) = 1 - cos(t * pi / 2)`. */
 function sin(t: number): number {
+  'worklet';
   return 1 - Math.cos((t * Math.PI) / 2);
 }
 
 /** `f(t) = 1 - sqrt(1 - t * t)`. */
 function circle(t: number): number {
+  'worklet';
   return 1 - Math.sqrt(1 - t * t);
 }
 
 /** `f(t) = 2^(10 * (t - 1))`. */
 function exp(t: number): number {
+  'worklet';
   return Math.pow(2, 10 * (t - 1));
 }
 
@@ -107,18 +127,30 @@ function exp(t: number): number {
 function elastic(bounciness = 1): EasingFunction {
   const period = bounciness * Math.PI;
   return named(
-    (t: number) => 1 - Math.pow(Math.cos((t * Math.PI) / 2), 3) * Math.cos(t * period),
-    'elastic'
+    (t: number) => {
+      'worklet';
+      return 1 - Math.pow(Math.cos((t * Math.PI) / 2), 3) * Math.cos(t * period);
+    },
+    'elastic',
+    { kind: 'elastic', n: bounciness }
   );
 }
 
 /** Pulls back before moving forward. */
 function back(s = 1.70158): (t: number) => number {
-  return named((t: number) => t * t * ((s + 1) * t - s), 'back');
+  return named(
+    (t: number) => {
+      'worklet';
+      return t * t * ((s + 1) * t - s);
+    },
+    'back',
+    { kind: 'back', n: s }
+  );
 }
 
 /** Four-segment bounce. */
 function bounce(t: number): number {
+  'worklet';
   if (t < 1 / 2.75) {
     return 7.5625 * t * t;
   }
@@ -136,35 +168,57 @@ function bounce(t: number): number {
 
 function bezier(x1: number, y1: number, x2: number, y2: number): EasingFunctionFactory {
   return {
-    factory: () => named(cubicBezierEasing(x1, y1, x2, y2), `bezier(${x1}, ${y1}, ${x2}, ${y2})`),
+    factory: () =>
+      named(cubicBezierEasing(x1, y1, x2, y2), `bezier(${x1}, ${y1}, ${x2}, ${y2})`, {
+        kind: 'bezier',
+        x1,
+        y1,
+        x2,
+        y2,
+      }),
     bezier: [x1, y1, x2, y2],
   };
 }
 
 function bezierFn(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
-  return cubicBezierEasing(x1, y1, x2, y2);
+  return named(cubicBezierEasing(x1, y1, x2, y2), `bezier(${x1}, ${y1}, ${x2}, ${y2})`, {
+    kind: 'bezier',
+    x1,
+    y1,
+    x2,
+    y2,
+  });
 }
 
 function in_(easing: EasingFunction): EasingFunction {
-  return named(easing, `${nameOf(easing)}.in`);
+  const inner = (easing as NamedEasing).__uiEasingSpec;
+  return named(easing, `${nameOf(easing)}.in`, inner ? { kind: 'in', inner } : undefined);
 }
 
 function out(easing: EasingFunction): EasingFunction {
+  const inner = (easing as NamedEasing).__uiEasingSpec;
   return named(
-    (t: number) => 1 - easing(1 - t),
-    `${nameOf(easing)}.out`
+    (t: number) => {
+      'worklet';
+      return 1 - easing(1 - t);
+    },
+    `${nameOf(easing)}.out`,
+    inner ? { kind: 'out', inner } : undefined
   );
 }
 
 function inOut(easing: EasingFunction): EasingFunction {
+  const inner = (easing as NamedEasing).__uiEasingSpec;
   return named(
     (t: number) => {
+      'worklet';
       if (t < 0.5) {
         return easing(t * 2) / 2;
       }
       return 1 - easing((1 - t) * 2) / 2;
     },
-    `${nameOf(easing)}.inOut`
+    `${nameOf(easing)}.inOut`,
+    inner ? { kind: 'inOut', inner } : undefined
   );
 }
 
@@ -175,26 +229,30 @@ function nameOf(easing: EasingFunction): string {
 /** Discretises a progress value into `n` steps. */
 function steps(n = 10, roundToNextStep = true): EasingFunction {
   const stepCount = Math.max(1, Math.floor(n));
-  return named((t: number) => {
-    const clamped = Math.min(Math.max(t, 0), 1);
-    const step = clamped * stepCount;
-    const index = roundToNextStep ? Math.ceil(step) : Math.floor(step);
-    return Math.min(index, stepCount) / stepCount;
-  }, `steps(${stepCount})`);
+  return named(
+    (t: number) => {
+      const clamped = Math.min(Math.max(t, 0), 1);
+      const step = clamped * stepCount;
+      const index = roundToNextStep ? Math.ceil(step) : Math.floor(step);
+      return Math.min(index, stepCount) / stepCount;
+    },
+    `steps(${stepCount})`,
+    { kind: 'steps', n: stepCount, roundToNextStep }
+  );
 }
 
 export const Easing = {
-  linear: named(linear, 'linear'),
-  ease: named(ease, 'ease'),
-  quad: named(quad, 'quad'),
-  cubic: named(cubic, 'cubic'),
+  linear: named(linear, 'linear', { kind: 'linear' }),
+  ease: named(ease, 'ease', { kind: 'bezier', x1: 0.42, y1: 0, x2: 1, y2: 1 }),
+  quad: named(quad, 'quad', { kind: 'quad' }),
+  cubic: named(cubic, 'cubic', { kind: 'cubic' }),
   poly,
-  sin: named(sin, 'sin'),
-  circle: named(circle, 'circle'),
-  exp: named(exp, 'exp'),
+  sin: named(sin, 'sin', { kind: 'sin' }),
+  circle: named(circle, 'circle', { kind: 'circle' }),
+  exp: named(exp, 'exp', { kind: 'exp' }),
   elastic,
   back,
-  bounce: named(bounce, 'bounce'),
+  bounce: named(bounce, 'bounce', { kind: 'bounce' }),
   bezier,
   bezierFn,
   steps,
@@ -202,6 +260,21 @@ export const Easing = {
   out,
   inOut,
 };
+
+/** Extracts a serializable UI easing spec when available. */
+export function extractUiEasingSpec(
+  easing?: EasingFunction | EasingFunctionFactory
+): UiEasingSpec | undefined {
+  if (easing === undefined || easing === null) {
+    return undefined;
+  }
+  if (typeof easing === 'object' && Array.isArray((easing as { bezier?: unknown }).bezier)) {
+    const b = (easing as { bezier: number[] }).bezier;
+    return { kind: 'bezier', x1: b[0], y1: b[1], x2: b[2], y2: b[3] };
+  }
+  const resolved = resolveEasing(easing);
+  return (resolved as NamedEasing).__uiEasingSpec;
+}
 
 /** Resolves either an easing function or an easing factory to a function. */
 export function resolveEasing(

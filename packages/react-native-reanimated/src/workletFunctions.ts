@@ -59,6 +59,18 @@ export function runOnUI<Args extends unknown[], ReturnValue>(
 export function runOnJS<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue
 ): (...args: Args) => void {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __workletsModuleProxy?: {
+      scheduleOnRN?: (fn: unknown, args: unknown[]) => void;
+    };
+  };
+  if (g._WORKLET === true) {
+    return (...args: Args): void => {
+      g.__workletsModuleProxy?.scheduleOnRN?.(worklet, args);
+    };
+  }
   return capture(worklet, 'runOnJS') as unknown as (...args: Args) => void;
 }
 

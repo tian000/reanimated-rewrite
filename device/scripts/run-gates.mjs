@@ -202,8 +202,8 @@ const ALL_GATES = [
   'device/large-data-tick-churn',
   'device/warm-cache-and-roundtrip',
 ];
-// Diagnostics: run only when named with --only.
-const DIAG_GATES = ['device/mount-churn-curve'];
+// Diagnostics / extra gates: run when named with --only.
+const DIAG_GATES = ['device/mount-churn-curve', 'device/ui-stall-immunity'];
 const filters = values.only ? values.only.split(',').map((s) => s.trim()) : null;
 const gateIds = filters ? [...ALL_GATES, ...DIAG_GATES].filter((id) => filters.some((f) => id === f || id === `device/${f}`) || (!DIAG_GATES.includes(id) && filters.some((f) => id.includes(f)))) : ALL_GATES;
 if (gateIds.length === 0) {

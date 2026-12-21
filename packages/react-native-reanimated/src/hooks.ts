@@ -17,16 +17,7 @@ import type {
   StyleProps,
 } from './commonTypes';
 import { IOSReferenceFrame, InterfaceOrientation, KeyboardState } from './commonTypes';
-import {
-  hasStyleAnimations,
-  hydrateUiAnimSpec,
-  isUiAnimSpec,
-  uiWithDelay,
-  uiWithTiming,
-  withDelay,
-  withStyleAnimation,
-  withTiming,
-} from './animations';
+import { hasStyleAnimations, withStyleAnimation } from './animations';
 import type { FrameInfo } from './frameCallback';
 import {
   registerFrameCallback,
@@ -37,15 +28,17 @@ import {
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
 import { findNodeHandle } from './platformFunctions/findNodeHandle';
 import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
-import {
-  addFrameTask,
-  isMockedAnimationTimer,
-  pendingFrameTasks,
-  removeFrameTask,
-} from './internal/frameLoop';
+import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
+import { withRecorder } from './internal/subscribers';
+import { ensureUiReanimatedEngine, type UiRuntimeApi } from './internal/uiEngine';
 import { startMapper, stopMapper } from './mappers';
-import { isSettlingAnimation, makeMutable, silentStopAnimation } from './mutables';
+import {
+  makeMutable,
+  registerRnSettleHandler,
+  silentStopAnimation,
+  unregisterRnSettleHandler,
+} from './mutables';
 import { ReducedMotionManager } from './reducedMotion';
 import { makeViewDescriptorsSet } from './ViewDescriptorsSet';
 import { WorkletEventHandler } from './WorkletEventHandler';
@@ -66,6 +59,134 @@ export interface AnimatedStyleHandle<Style = StyleProps> {
 
 const STYLE_HANDLE_MARKER = '__isReanimatedStyleHandle';
 const ANIMATED_PROPS_MARKER = '__reanimatedAnimatedPropsHandle';
+
+function uiStartStyleMapper(
+  worklet: () => unknown,
+  initialDeps: number[],
+  viewTags: number[],
+  initialStyle: Record<string, unknown>,
+  onSettleRn: (style: Record<string, unknown>) => void,
+  runImmediately: boolean
+): number {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi === undefined) {
+    return 0;
+  }
+  return g.__reanimatedUi.startMapper(
+    worklet,
+    initialDeps,
+    viewTags,
+    true,
+    initialStyle,
+    onSettleRn,
+    runImmediately
+  );
+}
+
+function uiUpdateMapperTags(mapperId: number, viewTags: number[]): void {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  g.__reanimatedUi?.updateMapperTags(mapperId, viewTags);
+}
+
+function uiStopMapper(mapperId: number): void {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  g.__reanimatedUi?.stopMapper(mapperId);
+}
+
+function uiStartDerivedMapper(worklet: () => unknown, targetSv: { value: unknown }): number {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi === undefined) {
+    return 0;
+  }
+  return g.__reanimatedUi.startMapper(
+    () => {
+      targetSv.value = worklet();
+    },
+    [],
+    [],
+    false,
+    null,
+    null,
+    true
+  );
+}
+
+function uiStartReactionMapper(
+  prepare: () => unknown,
+  react: (next: unknown, prev: unknown) => void
+): number {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi === undefined) {
+    return 0;
+  }
+  let hasPrev = false;
+  let prev: unknown = null;
+  return g.__reanimatedUi.startMapper(
+    () => {
+      const next = prepare();
+      if (hasPrev && Object.is(prev, next)) {
+        return;
+      }
+      const oldPrev = hasPrev ? prev : null;
+      hasPrev = true;
+      prev = next;
+      react(next, oldPrev);
+    },
+    [],
+    [],
+    false,
+    null,
+    null,
+    true
+  );
+}
+
+function readDescriptorTags(viewDescriptors: unknown): number[] {
+  const descriptors = viewDescriptors as {
+    value?: Array<{ tag?: number }>;
+    shareableViewDescriptors?: { value?: Array<{ tag?: number }> };
+    sharableViewDescriptors?: { value?: Array<{ tag?: number }> };
+  };
+  const list =
+    descriptors?.value ??
+    descriptors?.shareableViewDescriptors?.value ??
+    descriptors?.sharableViewDescriptors?.value;
+  const tags: number[] = [];
+  if (Array.isArray(list)) {
+    for (let i = 0; i < list.length; i += 1) {
+      const t = list[i]?.tag;
+      if (typeof t === 'number' && t >= 0 && !tags.includes(t)) {
+        tags.push(t);
+      }
+    }
+  }
+  return tags;
+}
+
+function applySettledStyleToHandle<Style extends StyleProps>(
+  state: HandleState<Style>,
+  settled: Record<string, unknown>
+): void {
+  state.handle.initial.value = settled as Style;
+  const nextKeys = new Set(Object.keys(settled));
+  for (const key of state.liveKeys) {
+    if (!nextKeys.has(key)) {
+      delete (state.handle as unknown as Record<string, unknown>)[key];
+    }
+  }
+  state.liveKeys = nextKeys;
+  for (const key of nextKeys) {
+    (state.handle as unknown as Record<string, unknown>)[key] = settled[key];
+  }
+  for (const subscriber of Array.from(state.subscribers)) {
+    subscriber();
+  }
+}
 
 const MAX_DEPENDENCIES = 256;
 
@@ -167,7 +288,6 @@ function createStyleUpdater<Style extends StyleProps>(
 
   state.cancel = (): void => {
     running = null;
-    pendingStart = null;
     if (taskId !== null) {
       removeFrameTask(taskId);
       taskId = null;
@@ -226,216 +346,45 @@ function createStyleUpdater<Style extends StyleProps>(
     if (nextKeys.size > 0) {
       lastPublished = { ...nextRecord };
     }
-    let notifiedUi = false;
-    let settlingUiPromise: Promise<unknown> | null = null;
-    const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
-    const shouldSyncReact = syncReact || isSettlingAnimation();
-    if (
-      !IS_JEST &&
-      notifyUi &&
-      ((allowUnchangedAnimating && isAnimating) || changedSinceLastPublish) &&
-      nextKeys.size > 0
-    ) {
+    if (notifyUi && changedSinceLastPublish && !IS_JEST && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
-      if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
-        const descriptors = (
-          state.handle.viewDescriptors as unknown as {
-            value?: Array<{ tag?: number }>;
-            shareableViewDescriptors?: { value?: Array<{ tag?: number }> };
-            sharableViewDescriptors?: { value?: Array<{ tag?: number }> };
-          }
-        );
-        const list =
-          descriptors?.value ??
-          descriptors?.shareableViewDescriptors?.value ??
-          descriptors?.sharableViewDescriptors?.value;
-        const tags: number[] = [];
-        if (Array.isArray(list)) {
-          for (let i = 0; i < list.length; i += 1) {
-            const t = list[i]?.tag;
-            if (typeof t === 'number' && t >= 0 && !tags.includes(t)) {
-              tags.push(t);
-            }
-          }
-        }
-        if (tags.length > 0) {
-          if (shouldSyncReact && typeof worklets.runOnUIAsync === 'function') {
-            settlingUiPromise = worklets.runOnUIAsync(uiNotifyUpdateProps, tags, nextRecord);
-          } else {
-            worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
-          }
-          notifiedUi = true;
-        }
+      const tags = readDescriptorTags(state.handle.viewDescriptors);
+      if (tags.length > 0 && worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+        worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
       }
     }
-    // During active native animation frames, `_updateProps` applies numeric
-    // geometry/opacity props directly on the UI thread via View.layout/setAlpha;
-    // skipping React re-renders mid-animation for those props avoids Fabric commit
-    // races with `_obtainProp` while preserving React commits for colors/margins/% strings.
-    let allDirectNativeProps = notifiedUi && isAnimating && nextKeys.size > 0;
-    if (allDirectNativeProps) {
-      for (const key of nextKeys) {
-        if (
-          (key !== 'width' &&
-            key !== 'height' &&
-            key !== 'left' &&
-            key !== 'top' &&
-            key !== 'opacity') ||
-          typeof nextRecord[key] !== 'number'
-        ) {
-          allDirectNativeProps = false;
-          break;
-        }
-      }
-    }
-    if (!allDirectNativeProps) {
+    if (syncReact) {
       for (const subscriber of Array.from(state.subscribers)) {
         subscriber();
-      }
-    } else if (shouldSyncReact) {
-      const hasLeftOrTop = nextKeys.has('left') || nextKeys.has('top');
-      if (settlingUiPromise !== null && (isMockedAnimationTimer() || !hasLeftOrTop)) {
-        settlingUiPromise.then(
-          () => {
-            for (const subscriber of Array.from(state.subscribers)) {
-              subscriber();
-            }
-          },
-          () => {}
-        );
-      } else {
-        for (const subscriber of Array.from(state.subscribers)) {
-          subscriber();
-        }
       }
     }
   };
 
-  let pendingStart: {
-    animation: ReturnType<typeof withStyleAnimation>;
-    current: unknown;
-    previous: ReturnType<typeof withStyleAnimation> | null;
-  } | null = null;
-
-  let evalCount = 0;
   return (): void => {
-    evalCount += 1;
-    let nextStyle: Style | undefined;
-    if (evalCount >= 3 && !IS_JEST && '__workletHash' in updater) {
-      const closure = (updater as unknown as { __closure?: Record<string, unknown> }).__closure;
-      const closureValues =
-        closure !== undefined && closure !== null && typeof closure === 'object'
-          ? Object.values(closure)
-          : [];
-      if (closureValues.some((v) => v === withTiming)) {
-        const worklets = getNativeWorkletsBridge();
-        if (worklets !== null && typeof worklets.runOnUISync === 'function') {
-          const saved: Array<[string, unknown]> = [];
-          try {
-            if (closure !== undefined && closure !== null) {
-              for (const ck of Object.keys(closure)) {
-                if (closure[ck] === withTiming) {
-                  saved.push([ck, closure[ck]]);
-                  closure[ck] = uiWithTiming;
-                } else if (closure[ck] === withDelay) {
-                  saved.push([ck, closure[ck]]);
-                  closure[ck] = uiWithDelay;
-                }
-              }
-            }
-            const uiResult = worklets.runOnUISync(updater as unknown as () => unknown);
-            if (uiResult !== null && typeof uiResult === 'object') {
-              const raw = uiResult as Record<string, unknown>;
-              const hydrated: Record<string, unknown> = {};
-              for (const k of Object.keys(raw)) {
-                const v = raw[k];
-                hydrated[k] = isUiAnimSpec(v)
-                  ? hydrateUiAnimSpec(v, worklets.scheduleOnUI)
-                  : v;
-              }
-              nextStyle = hydrated as Style;
-            }
-          } catch {
-            nextStyle = undefined;
-          } finally {
-            if (closure !== undefined && closure !== null) {
-              for (let i = 0; i < saved.length; i += 1) {
-                const entry = saved[i]!;
-                closure[entry[0]] = entry[1];
-              }
-            }
-          }
-        }
-      }
-    }
-    if (nextStyle === undefined) {
-      nextStyle = updater();
-    }
+    const nextStyle = updater();
     if (!hasStyleAnimations(nextStyle)) {
       running = null;
-      pendingStart = null;
-      publish(
-        nextStyle,
-        true,
-        pendingFrameTasks() === 0 || isSettlingAnimation(),
-        evalCount >= 3
-      );
+      publish(nextStyle, true, true);
       return;
     }
-    const prevAnimation = pendingStart !== null && pendingStart.animation === running ? null : running;
+    const prevAnimation = running;
     const animation = withStyleAnimation(nextStyle);
     running = animation;
-    const hasNativeUi =
-      !IS_JEST &&
-      (globalThis as unknown as { __workletsModuleProxy?: unknown }).__workletsModuleProxy !==
-        undefined;
-    if (hasNativeUi) {
-      pendingStart = {
-        animation,
-        current: state.handle.initial.value,
-        previous: prevAnimation,
-      };
-      // Publish initial resolved values immediately on first mount so native
-      // views render with their starting style before the first animation frame.
-      if (state.liveKeys.size === 0) {
-        animation.onStart(
-          animation,
-          state.handle.initial.value,
-          monotonicNow(),
-          (prevAnimation ?? null) as unknown as typeof animation
-        );
-        publish(animation.current as Style, false);
-      }
-    } else {
-      pendingStart = null;
-      animation.onStart(
-        animation,
-        state.handle.initial.value,
-        monotonicNow(),
-        (prevAnimation ?? null) as unknown as typeof animation
-      );
-      publish(animation.current as Style);
-    }
+    animation.onStart(
+      animation,
+      state.handle.initial.value,
+      monotonicNow(),
+      (prevAnimation ?? null) as unknown as typeof animation
+    );
+    publish(animation.current as Style, false, true);
     if (taskId === null) {
       taskId = addFrameTask((timestamp) => {
         if (running === null) {
           taskId = null;
           return false;
         }
-        if (pendingStart !== null && pendingStart.animation === running) {
-          running.onStart(
-            running,
-            pendingStart.current,
-            timestamp,
-            (pendingStart.previous ?? null) as unknown as typeof running
-          );
-          pendingStart = null;
-        }
-        const stepFlag = running as unknown as { __stepCompleted?: boolean };
-        stepFlag.__stepCompleted = false;
         const finished = running.onFrame(running, timestamp);
-        const syncNow = finished || Boolean(stepFlag.__stepCompleted);
-        publish(running.current as Style, true, syncNow);
+        publish(running.current as Style, true, true);
         if (finished) {
           running = null;
           taskId = null;
@@ -468,87 +417,136 @@ export function useAnimatedStyle<Style extends StyleProps>(
   const stateRef = React.useRef<HandleState<Style> | null>(null);
   if (stateRef.current === null) {
     stateRef.current = createHandleState<Style>(updater);
-    const initialUpdater = createStyleUpdater(stateRef.current, updater);
-    stateRef.current.handle.styleUpdaterContainer.current = initialUpdater;
-    try {
-      initialUpdater();
-    } catch (error) {
-      const errorUtils = (
-        globalThis as unknown as {
-          ErrorUtils?: {
-            getGlobalHandler?: () => (err: unknown, isFatal?: boolean) => void;
-          };
+    const useNativeUi = !IS_JEST && '__workletHash' in updater && ensureUiReanimatedEngine();
+    if (useNativeUi) {
+      try {
+        const rawInitial = updater();
+        if (hasStyleAnimations(rawInitial)) {
+          const anim = withStyleAnimation(rawInitial);
+          anim.onStart(anim, {}, monotonicNow(), null as unknown as typeof anim);
+          applySettledStyleToHandle(
+            stateRef.current,
+            (anim.current ?? {}) as Record<string, unknown>
+          );
+        } else {
+          applySettledStyleToHandle(stateRef.current, rawInitial as Record<string, unknown>);
         }
-      ).ErrorUtils;
-      if (!IS_JEST && typeof errorUtils?.getGlobalHandler === 'function') {
-        errorUtils.getGlobalHandler()(error, false);
-      } else {
-        throw error;
+      } catch (error) {
+        const errorUtils = (
+          globalThis as unknown as {
+            ErrorUtils?: {
+              getGlobalHandler?: () => (err: unknown, isFatal?: boolean) => void;
+            };
+          }
+        ).ErrorUtils;
+        if (typeof errorUtils?.getGlobalHandler === 'function') {
+          errorUtils.getGlobalHandler()(error, false);
+        }
+      }
+    } else {
+      const initialUpdater = createStyleUpdater(stateRef.current, updater);
+      stateRef.current.handle.styleUpdaterContainer.current = initialUpdater;
+      try {
+        initialUpdater();
+      } catch (error) {
+        const errorUtils = (
+          globalThis as unknown as {
+            ErrorUtils?: {
+              getGlobalHandler?: () => (err: unknown, isFatal?: boolean) => void;
+            };
+          }
+        ).ErrorUtils;
+        if (!IS_JEST && typeof errorUtils?.getGlobalHandler === 'function') {
+          errorUtils.getGlobalHandler()(error, false);
+        } else {
+          throw error;
+        }
       }
     }
   }
   const state = stateRef.current;
 
-  const uiStyleIdRef = React.useRef<number>(-1);
-  if (uiStyleIdRef.current < 0) {
-    uiStyleIdRef.current = nextScrollHandlerId;
-    nextScrollHandlerId += 1;
-  }
-  const uiStyleId = uiStyleIdRef.current;
-
   React.useEffect(() => {
-    if (IS_JEST || !('__workletHash' in updater)) {
-      return undefined;
-    }
-    const worklets = getNativeWorkletsBridge();
-    if (worklets === null || typeof worklets.scheduleOnUI !== 'function') {
-      return undefined;
-    }
-    const closure = (updater as unknown as { __closure?: Record<string, unknown> }).__closure;
-    const hasSharedValueDep =
-      typeof closure === 'object' &&
-      closure !== null &&
-      Object.values(closure).some(
-        (v) => v !== null && typeof v === 'object' && '_isReanimatedSharedValue' in (v as object)
-      );
-    const hasTiming =
-      typeof closure === 'object' &&
-      closure !== null &&
-      Object.values(closure).some((v) => v === withTiming);
-    if (!hasSharedValueDep || hasTiming) {
-      return undefined;
-    }
-    worklets.scheduleOnUI(
-      (id: number, fn: () => unknown) => {
-        'worklet';
-        const g = globalThis as unknown as {
-          __reanimatedScrollStyleUpdaters?: Record<number, () => unknown>;
-        };
-        if (g.__reanimatedScrollStyleUpdaters === undefined) {
-          g.__reanimatedScrollStyleUpdaters = {};
-        }
-        g.__reanimatedScrollStyleUpdaters[id] = fn;
-      },
-      uiStyleId,
-      updater as unknown as () => unknown
-    );
-    return () => {
-      const cleanupWorklets = getNativeWorkletsBridge();
-      if (cleanupWorklets !== null && typeof cleanupWorklets.scheduleOnUI === 'function') {
-        cleanupWorklets.scheduleOnUI((id: number) => {
-          'worklet';
-          const g = globalThis as unknown as {
-            __reanimatedScrollStyleUpdaters?: Record<number, unknown>;
-          };
-          if (g.__reanimatedScrollStyleUpdaters !== undefined) {
-            delete g.__reanimatedScrollStyleUpdaters[id];
+    const worklets = !IS_JEST ? getNativeWorkletsBridge() : null;
+    const canRunOnUi =
+      !IS_JEST &&
+      '__workletHash' in updater &&
+      worklets !== null &&
+      typeof worklets.runOnUISync === 'function' &&
+      typeof worklets.scheduleOnUI === 'function' &&
+      ensureUiReanimatedEngine();
+
+    if (canRunOnUi) {
+      // Mount pass on JS (call #2) captures exact SharedValue dependency IDs
+      // and initial style without starting any RN-thread animation loop.
+      const recordedIds: number[] = [];
+      let mountHasAnims = false;
+      try {
+        withRecorder(
+          (mutable) => {
+            const id = (mutable as unknown as { __mutableId?: number }).__mutableId;
+            if (typeof id === 'number' && id > 0 && !recordedIds.includes(id)) {
+              recordedIds.push(id);
+            }
+          },
+          () => {
+            const mountStyle = updater();
+            mountHasAnims = hasStyleAnimations(mountStyle);
+            if (!mountHasAnims) {
+              applySettledStyleToHandle(state, mountStyle as Record<string, unknown>);
+            }
           }
-        }, uiStyleId);
+        );
+      } catch (error) {
+        const errorUtils = (
+          globalThis as unknown as {
+            ErrorUtils?: {
+              getGlobalHandler?: () => (err: unknown, isFatal?: boolean) => void;
+            };
+          }
+        ).ErrorUtils;
+        if (typeof errorUtils?.getGlobalHandler === 'function') {
+          errorUtils.getGlobalHandler()(error, false);
+        }
       }
-    };
-  }, [uiStyleId, dependenciesKey(dependencies)]);
+      const tags = readDescriptorTags(state.handle.viewDescriptors);
+      const onSettleRn = (settled: Record<string, unknown>): void => {
+        applySettledStyleToHandle(state, settled);
+      };
+      const runImmediately = mountHasAnims && recordedIds.length === 0;
+      const uiMapperId = worklets.runOnUISync!(
+        uiStartStyleMapper,
+        updater as unknown as () => unknown,
+        recordedIds,
+        tags,
+        { ...(state.handle.initial.value as Record<string, unknown>) },
+        onSettleRn,
+        runImmediately
+      );
+      if (uiMapperId > 0) {
+        registerRnSettleHandler(uiMapperId, onSettleRn);
+      }
+      const descSet = state.handle.viewDescriptors as unknown as {
+        subscribe?: (cb: () => void) => () => void;
+      };
+      const unsubscribeTags =
+        typeof descSet.subscribe === 'function'
+          ? descSet.subscribe(() => {
+              const nextTags = readDescriptorTags(state.handle.viewDescriptors);
+              worklets.scheduleOnUI?.(uiUpdateMapperTags, uiMapperId, nextTags);
+            })
+          : undefined;
+      return () => {
+        unsubscribeTags?.();
+        state.cancel?.();
+        state.handle.styleUpdaterContainer.current = undefined;
+        if (uiMapperId > 0) {
+          unregisterRnSettleHandler(uiMapperId);
+          worklets.scheduleOnUI?.(uiStopMapper, uiMapperId);
+        }
+      };
+    }
 
-  React.useEffect(() => {
     const styleUpdater =
       state.handle.styleUpdaterContainer.current ?? createStyleUpdater(state, updater);
     state.handle.styleUpdaterContainer.current = styleUpdater;
@@ -619,6 +617,66 @@ export const useAnimatedProps = <Props extends object>(
 
   React.useEffect(() => {
     const adapterList = Array.isArray(adapters) ? adapters : adapters ? [adapters] : [];
+    const worklets = !IS_JEST ? getNativeWorkletsBridge() : null;
+    if (
+      !IS_JEST &&
+      adapterList.length === 0 &&
+      '__workletHash' in updater &&
+      worklets !== null &&
+      typeof worklets.runOnUISync === 'function' &&
+      typeof worklets.scheduleOnUI === 'function' &&
+      ensureUiReanimatedEngine()
+    ) {
+      const recordedIds: number[] = [];
+      let mountHasAnims = false;
+      withRecorder(
+        (mutable) => {
+          const id = (mutable as unknown as { __mutableId?: number }).__mutableId;
+          if (typeof id === 'number' && id > 0 && !recordedIds.includes(id)) {
+            recordedIds.push(id);
+          }
+        },
+        () => {
+          const mountProps = updater() as StyleProps;
+          mountHasAnims = hasStyleAnimations(mountProps);
+          if (!mountHasAnims) {
+            applySettledStyleToHandle(state, mountProps as Record<string, unknown>);
+            publishInto(mountProps);
+          }
+        }
+      );
+      const tags = readDescriptorTags(state.handle.viewDescriptors);
+      const onSettleRn = (settled: Record<string, unknown>): void => {
+        applySettledStyleToHandle(state, settled);
+        publishInto(settled as StyleProps);
+      };
+      const uiMapperId = worklets.runOnUISync(
+        uiStartStyleMapper,
+        updater as unknown as () => unknown,
+        recordedIds,
+        tags,
+        { ...(state.handle.initial.value as Record<string, unknown>) },
+        onSettleRn,
+        mountHasAnims && recordedIds.length === 0
+      );
+      const descSet = state.handle.viewDescriptors as unknown as {
+        subscribe?: (cb: () => void) => () => void;
+      };
+      const unsubscribeTags =
+        typeof descSet.subscribe === 'function'
+          ? descSet.subscribe(() => {
+              const nextTags = readDescriptorTags(state.handle.viewDescriptors);
+              worklets.scheduleOnUI?.(uiUpdateMapperTags, uiMapperId, nextTags);
+            })
+          : undefined;
+      return () => {
+        unsubscribeTags?.();
+        state.handle.styleUpdaterContainer.current = undefined;
+        if (uiMapperId > 0) {
+          worklets.scheduleOnUI?.(uiStopMapper, uiMapperId);
+        }
+      };
+    }
     const runUpdater = (): StyleProps => {
       const props = updater() as StyleProps;
       for (const adapter of adapterList) {
@@ -687,6 +745,26 @@ export function useDerivedValue<Value>(
   const value = valueRef.current;
 
   React.useEffect(() => {
+    const worklets = !IS_JEST ? getNativeWorkletsBridge() : null;
+    if (
+      !IS_JEST &&
+      '__workletHash' in updater &&
+      worklets !== null &&
+      typeof worklets.runOnUISync === 'function' &&
+      typeof worklets.scheduleOnUI === 'function' &&
+      ensureUiReanimatedEngine()
+    ) {
+      const uiMapperId = worklets.runOnUISync(
+        uiStartDerivedMapper,
+        updater as unknown as () => unknown,
+        value as unknown as { value: unknown }
+      );
+      return () => {
+        if (uiMapperId > 0) {
+          worklets.scheduleOnUI?.(uiStopMapper, uiMapperId);
+        }
+      };
+    }
     const mapperId = startMapper(() => {
       value.value = updater();
     });
@@ -708,6 +786,27 @@ export function useAnimatedReaction<PreparedResult>(
   const React = getReact();
   const previousRef = React.useRef<PreparedResult | null>(null);
   React.useEffect(() => {
+    const worklets = !IS_JEST ? getNativeWorkletsBridge() : null;
+    if (
+      !IS_JEST &&
+      '__workletHash' in prepare &&
+      '__workletHash' in react &&
+      worklets !== null &&
+      typeof worklets.runOnUISync === 'function' &&
+      typeof worklets.scheduleOnUI === 'function' &&
+      ensureUiReanimatedEngine()
+    ) {
+      const uiMapperId = worklets.runOnUISync(
+        uiStartReactionMapper,
+        prepare as unknown as () => unknown,
+        react as unknown as (next: unknown, prev: unknown) => void
+      );
+      return () => {
+        if (uiMapperId > 0) {
+          worklets.scheduleOnUI?.(uiStopMapper, uiMapperId);
+        }
+      };
+    }
     const mapperId = startMapper(() => {
       const prepared = prepare();
       const previous = previousRef.current;

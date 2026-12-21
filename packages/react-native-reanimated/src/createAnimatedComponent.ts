@@ -12,6 +12,7 @@ import { hasStyleAnimations, withStyleAnimation } from './animations';
 import { isAnimatedProps, isAnimatedStyleHandle, subscribeToAnimatedValue } from './hooks';
 import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { IS_JEST, tryRequire } from './internal/runtime';
+import { ensureUiReanimatedEngine, type UiRuntimeApi } from './internal/uiEngine';
 import { isSharedValue } from './isSharedValue';
 import {
   configureLayoutAnimationBatch,
@@ -204,6 +205,48 @@ function collectAnimatedValues(props: AnyProps): unknown[] {
     }
   }
   return values;
+}
+
+function uiBindInlineMutable(mutableId: number, viewTag: number, propKey: string): number {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  return g.__reanimatedUi !== undefined
+    ? g.__reanimatedUi.bindInlineMutable(mutableId, viewTag, propKey)
+    : 0;
+}
+
+function uiUnbindInlineMutable(bindingId: number): void {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  g.__reanimatedUi?.unbindInlineMutable(bindingId);
+}
+
+function collectInlineStyleSharedValueBindings(
+  style: unknown,
+  out: Array<{ propKey: string; mutableId: number }>
+): void {
+  if (style === null || style === undefined) return;
+  if (Array.isArray(style)) {
+    for (let i = 0; i < style.length; i += 1) {
+      collectInlineStyleSharedValueBindings(style[i], out);
+    }
+    return;
+  }
+  if (typeof style !== 'object' || isAnimatedStyleHandle(style)) return;
+  const rec = style as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    const val = rec[key];
+    if (
+      val !== null &&
+      typeof val === 'object' &&
+      '_isReanimatedSharedValue' in (val as object)
+    ) {
+      const id = (val as { __mutableId?: number }).__mutableId;
+      if (typeof id === 'number' && id > 0) {
+        out.push({ propKey: key, mutableId: id });
+      }
+    }
+  }
 }
 
 /** Shared values used inline anywhere in `style`/`animatedProps`. */
@@ -737,6 +780,32 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
         const listener = (): void => resubscribe();
         mutable.addListener(listenerId, listener);
         unsubscribes.push(() => mutable.removeListener(listenerId));
+      }
+      if (!IS_JEST && mountedTag !== null && mountedTag >= 0 && ensureUiReanimatedEngine()) {
+        const inlineBindings: Array<{ propKey: string; mutableId: number }> = [];
+        collectInlineStyleSharedValueBindings(props.style, inlineBindings);
+        if (inlineBindings.length > 0) {
+          const worklets = tryRequire<{
+            runOnUISync?: <A extends unknown[], R>(fn: (...a: A) => R, ...a: A) => R;
+            scheduleOnUI?: <A extends unknown[]>(fn: (...a: A) => void, ...a: A) => void;
+          }>('react-native-worklets');
+          if (worklets !== null && typeof worklets.runOnUISync === 'function') {
+            for (let i = 0; i < inlineBindings.length; i += 1) {
+              const entry = inlineBindings[i]!;
+              const bid = worklets.runOnUISync(
+                uiBindInlineMutable,
+                entry.mutableId,
+                mountedTag,
+                entry.propKey
+              );
+              if (bid > 0) {
+                unsubscribes.push(() => {
+                  worklets.scheduleOnUI?.(uiUnbindInlineMutable, bid);
+                });
+              }
+            }
+          }
+        }
       }
       configureLayoutAnimations(viewTagOf(hostRef.current) ?? -1, props);
       if (typeof props.onScroll === 'function') {

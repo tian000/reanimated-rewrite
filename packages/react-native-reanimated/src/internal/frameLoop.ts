@@ -1,59 +1,11 @@
 /**
- * The single JS frame loop that drives animations, frame callbacks and mapper
- * flushes.
+ * JS-runtime frame loop for Jest, web, and non-native environments.
  *
- * React Native's UI thread drives native animation on device; in the JS-only
- * runtime (Jest, web, Node, and the rewrite's deterministic harness) the same
- * timeline is produced here from `requestAnimationFrame` with a timer fallback.
+ * On native Android/iOS, animations and mappers execute wholly on the UI Hermes
+ * runtime via `internal/uiEngine.ts` (driven directly by UI Choreographer vsync).
  */
-import { IS_JEST, monotonicNow, scheduleFrame, tryRequire } from './runtime';
+import { monotonicNow, scheduleFrame } from './runtime';
 import { setFrameBatching } from '../mappers';
-
-interface WorkletsLoopApi {
-  WorkletsModule?: unknown;
-  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
-}
-
-function uiRequestAnimationTick(deliver: (ts: number, isMocked: boolean) => void): void {
-  'worklet';
-  const g = globalThis as unknown as {
-    __nativeRequestAnimationFrame?: (cb: (ts: number) => void) => number;
-    requestAnimationFrame?: (cb: (ts: number) => void) => number;
-    _getAnimationTimestamp?: () => number;
-    originalGetAnimationTimestamp?: unknown;
-    __workletsModuleProxy?: {
-      scheduleOnRNDirect?: (fn: unknown, a0: unknown, a1: unknown) => void;
-    };
-  };
-  const raf =
-    typeof g.__nativeRequestAnimationFrame === 'function'
-      ? g.__nativeRequestAnimationFrame
-      : g.requestAnimationFrame;
-  if (typeof raf === 'function') {
-    raf((ts: number) => {
-      const effectiveTs =
-        typeof g._getAnimationTimestamp === 'function' ? g._getAnimationTimestamp() : ts;
-      const isMocked = g.originalGetAnimationTimestamp !== undefined;
-      if (
-        g.__workletsModuleProxy !== undefined &&
-        typeof g.__workletsModuleProxy.scheduleOnRNDirect === 'function'
-      ) {
-        g.__workletsModuleProxy.scheduleOnRNDirect(deliver, effectiveTs, isMocked);
-      }
-    });
-  }
-}
-
-let mockedTimerActive = false;
-
-export function isMockedAnimationTimer(): boolean {
-  return mockedTimerActive;
-}
-
-function onNativeUiTick(ts: number, isMocked?: boolean): void {
-  mockedTimerActive = Boolean(isMocked);
-  tick(ts);
-}
 
 export type FrameTask = (timestamp: number) => boolean;
 
@@ -66,27 +18,12 @@ let nextTaskId = 1;
 let running = false;
 let handle: { cancel: () => void } | null = null;
 let lastSetTimeout: unknown = null;
-let activeTickTimestamp: number | null = null;
 const tasks = new Map<number, TaskEntry>();
-const afterTickCallbacks: Array<() => void> = [];
-
-export function getActiveTickTimestamp(): number | null {
-  return activeTickTimestamp;
-}
-
-export function enqueueAfterTick(callback: () => void): void {
-  if (activeTickTimestamp !== null) {
-    afterTickCallbacks.push(callback);
-  } else {
-    callback();
-  }
-}
 
 function tick(timestamp: number): void {
   running = false;
   handle = null;
   const finished: number[] = [];
-  activeTickTimestamp = timestamp;
   setFrameBatching(true);
   try {
     for (const entry of Array.from(tasks.values())) {
@@ -95,7 +32,6 @@ function tick(timestamp: number): void {
         keepRunning = entry.task(timestamp);
       } catch (error) {
         keepRunning = false;
-        // A throwing task must not stall the whole loop.
         const env = (globalThis as { process?: { env?: Record<string, string | undefined> } })
           .process?.env;
         if (env?.NODE_ENV !== 'production') {
@@ -109,13 +45,7 @@ function tick(timestamp: number): void {
     for (const id of finished) {
       tasks.delete(id);
     }
-    while (afterTickCallbacks.length > 0) {
-      const cb = afterTickCallbacks.shift()!;
-      cb();
-    }
   } finally {
-    afterTickCallbacks.length = 0;
-    activeTickTimestamp = null;
     setFrameBatching(false);
   }
   ensureLoop();
@@ -135,18 +65,6 @@ function ensureLoop(): void {
   }
   running = true;
   lastSetTimeout = currentSetTimeout;
-  if (!IS_JEST) {
-    const worklets = tryRequire<WorkletsLoopApi>('react-native-worklets');
-    if (worklets !== null) {
-      void worklets.WorkletsModule;
-      const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
-      if (g.__workletsModuleProxy !== undefined && typeof worklets.scheduleOnUI === 'function') {
-        worklets.scheduleOnUI(uiRequestAnimationTick, onNativeUiTick);
-        handle = { cancel: () => {} };
-        return;
-      }
-    }
-  }
   const timestamp = monotonicNow();
   handle = scheduleFrame((next) => tick(next > 0 ? next : timestamp));
 }
@@ -170,12 +88,12 @@ export function removeFrameTask(id: number): void {
   }
 }
 
-/** Runs one frame synchronously; used by Jest utilities and the DST harness. */
-export function runFrame(timestamp: number = monotonicNow()): void {
-  tick(timestamp);
-}
-
-/** Number of tasks currently registered (diagnostics and tests). */
+/** Number of currently active JS frame tasks. */
 export function pendingFrameTasks(): number {
   return tasks.size;
+}
+
+/** Runs one JS frame synchronously (used by Jest test utilities). */
+export function runFrame(timestamp?: number): void {
+  tick(timestamp ?? monotonicNow());
 }

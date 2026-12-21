@@ -15,6 +15,7 @@ import Animated, {
   useAnimatedStyle,
   useFrameCallback,
   useSharedValue,
+  withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
 import { createSerializable, runOnUI, runOnUIAsync, runOnUISync, scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
@@ -735,6 +736,125 @@ export function WarmCacheAndRoundtripGate({ ctx, onDone }: GateProps) {
   return <Text>warm cache &amp; round-trip</Text>;
 }
 
+// --- device/ui-stall-immunity: 60fps UI animation continues smoothly while RN JS thread is synchronously blocked for 250ms ---
+
+export function UiStallImmunityGate({ ctx, onDone }: GateProps) {
+  const widthSv = useSharedValue(20);
+  const sampleTs = useSharedValue<number[]>([]);
+  const sampleVals = useSharedValue<number[]>([]);
+
+  const animatedStyle = useAnimatedStyle(() => {
+    const w = widthSv.value;
+    const t =
+      typeof (globalThis as any).performance?.now === 'function'
+        ? (globalThis as any).performance.now()
+        : Date.now();
+    sampleTs.modify((arr) => {
+      arr.push(t);
+      return arr;
+    }, false);
+    sampleVals.modify((arr) => {
+      arr.push(w);
+      return arr;
+    }, false);
+    return { width: w };
+  });
+
+  useEffect(() => {
+    (async () => {
+      await nextFrame();
+      await nextFrame();
+      await ctx.sample('start');
+
+      // Start a 600ms withTiming animation wholly on the UI runtime.
+      widthSv.value = withTiming(300, { duration: 600 });
+      await sleep(60);
+
+      // Intentionally block the RN JS thread synchronously for 250ms.
+      const uiClockBefore = runOnUISync(() => {
+        'worklet';
+        return typeof (globalThis as any).performance?.now === 'function'
+          ? (globalThis as any).performance.now()
+          : Date.now();
+      });
+      const rnStart = now();
+      while (now() - rnStart < 250) {
+        // Synchronous RN JS thread stall.
+      }
+      const stallMs = now() - rnStart;
+      const uiClockAfter = runOnUISync(() => {
+        'worklet';
+        return typeof (globalThis as any).performance?.now === 'function'
+          ? (globalThis as any).performance.now()
+          : Date.now();
+      });
+
+      const stats = runOnUISync(() => {
+        'worklet';
+        const ts = sampleTs.value;
+        const vals = sampleVals.value;
+        const inWindowTs: number[] = [];
+        const inWindowVals: number[] = [];
+        for (let i = 0; i < ts.length; i += 1) {
+          if (ts[i]! >= uiClockBefore && ts[i]! <= uiClockAfter) {
+            inWindowTs.push(ts[i]!);
+            inWindowVals.push(vals[i]!);
+          }
+        }
+        let maxGap = 0;
+        for (let i = 1; i < inWindowTs.length; i += 1) {
+          const gap = inWindowTs[i]! - inWindowTs[i - 1]!;
+          if (gap > maxGap) maxGap = gap;
+        }
+        const widthAdvance =
+          inWindowVals.length >= 2
+            ? inWindowVals[inWindowVals.length - 1]! - inWindowVals[0]!
+            : 0;
+        return {
+          framesDuringStall: inWindowTs.length,
+          widthAdvanceDuringStall: widthAdvance,
+          maxGapMsDuringStall: maxGap,
+        };
+      });
+
+      await sleep(350);
+      await ctx.sample('end');
+
+      const fpsDuringStall = stallMs > 0 ? (stats.framesDuringStall / stallMs) * 1000 : 0;
+      const ok =
+        stallMs >= 240 &&
+        stats.framesDuringStall >= 10 &&
+        stats.widthAdvanceDuringStall > 40 &&
+        stats.maxGapMsDuringStall < 80;
+
+      onDone({
+        metrics: {
+          stallMs,
+          framesDuringStall: stats.framesDuringStall,
+          fpsDuringStall,
+          widthAdvanceDuringStall: stats.widthAdvanceDuringStall,
+          maxGapMsDuringStall: stats.maxGapMsDuringStall,
+        },
+        absolute: {
+          ok,
+          reason: ok
+            ? undefined
+            : `stallMs=${stallMs.toFixed(1)} frames=${stats.framesDuringStall} advance=${stats.widthAdvanceDuringStall.toFixed(1)} maxGap=${stats.maxGapMsDuringStall.toFixed(1)}`,
+        },
+        phases: [{ name: '', from: 'start', to: 'end' }],
+      });
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <View style={styles.fill}>
+      <Text>ui-stall-immunity</Text>
+      <Animated.View style={[styles.liveRow, animatedStyle]} />
+    </View>
+  );
+}
+
 export const GATES: Array<{ id: string; Component: React.ComponentType<GateProps> }> = [
   { id: 'device/events-during-sync', Component: EventsDuringSyncGate },
   { id: 'device/many-worklets', Component: ManyWorkletsGate },
@@ -744,6 +864,7 @@ export const GATES: Array<{ id: string; Component: React.ComponentType<GateProps
   { id: 'device/external-memory-pressure', Component: ExternalMemoryPressureGate },
   { id: 'device/large-data-tick-churn', Component: LargeDataTickChurnGate },
   { id: 'device/warm-cache-and-roundtrip', Component: WarmCacheAndRoundtripGate },
+  { id: 'device/ui-stall-immunity', Component: UiStallImmunityGate },
   { id: 'device/mount-churn-curve', Component: MountChurnCurveGate },
 ];
 

@@ -9,15 +9,32 @@
  */
 import type { AnimationObject, Mutable } from './commonTypes';
 import { isColor } from './colors';
-import { dispatchAnimationCallback } from './animations';
-import { addFrameTask, getActiveTickTimestamp, removeFrameTask } from './internal/frameLoop';
+import { addFrameTask, removeFrameTask } from './internal/frameLoop';
 import { isFrameBatchSettling, markFrameBatchSettling } from './mappers';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { emitWrite, recordRead } from './internal/subscribers';
+import {
+  ensureUiReanimatedEngine,
+  type UiAnimDescriptor,
+  type UiRuntimeApi,
+} from './internal/uiEngine';
 
 let nextMutableId = 1;
 const rnMutablesById = new Map<number, WeakRef<Mutable<unknown>> | Mutable<unknown>>();
 const mutableFrameTasks = new WeakMap<object, number>();
+
+const rnSettleByMapperId = new Map<number, (style: Record<string, unknown>) => void>();
+
+export function registerRnSettleHandler(
+  mapperId: number,
+  handler: (style: Record<string, unknown>) => void
+): void {
+  rnSettleByMapperId.set(mapperId, handler);
+}
+
+export function unregisterRnSettleHandler(mapperId: number): void {
+  rnSettleByMapperId.delete(mapperId);
+}
 
 function notifyUiSharedValueWrite(id: number): void {
   const entry = rnMutablesById.get(id);
@@ -52,6 +69,13 @@ export function isSettlingAnimation(): boolean {
  * listeners, or cancellation callbacks (safe for unmount cleanup).
  */
 export function silentStopAnimation<Value>(mutable: Mutable<Value>): void {
+  const mutableId = (mutable as unknown as { __mutableId?: number }).__mutableId;
+  if (!IS_JEST && typeof mutableId === 'number' && mutableId > 0 && ensureUiReanimatedEngine()) {
+    const worklets = ensureNativeSharedValueSerializable();
+    if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+      worklets.scheduleOnUI(uiCancelMutable, mutableId, true);
+    }
+  }
   const taskId = mutableFrameTasks.get(mutable);
   if (taskId !== undefined) {
     removeFrameTask(taskId);
@@ -71,12 +95,44 @@ interface SynchronizableLike<T = unknown> {
 interface WorkletsSyncApi {
   WorkletsModule?: unknown;
   createSynchronizable?: <T>(initial: T) => SynchronizableLike<T>;
+  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+  runOnUISync?: <Args extends unknown[], R = unknown>(
+    fn: (...args: Args) => R,
+    ...args: Args
+  ) => R;
   registerCustomSerializable?: (data: {
     name?: string;
     determine: (value: object) => boolean;
     pack: (value: object) => unknown;
     unpack: (value: unknown) => object;
   }) => void;
+}
+
+function uiRegisterMutable(
+  id: number,
+  sync: SynchronizableLike,
+  initial: unknown,
+  onWriteRn: (id: number) => void
+): void {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  g.__reanimatedUi?.registerMutable(id, sync, initial, onWriteRn);
+}
+
+function uiSetMutableValue(
+  id: number,
+  next: unknown,
+  collectSettled?: boolean
+): Array<{ mapperId: number; style: Record<string, unknown> }> | undefined {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  return g.__reanimatedUi?.setMutableValue(id, next, collectSettled);
+}
+
+function uiCancelMutable(id: number, silent: boolean): void {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  g.__reanimatedUi?.cancelMutableAnimation(id, silent);
 }
 
 let customSharedValueRegistered = false;
@@ -122,6 +178,15 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
         const mutableId = box.id ?? 0;
         const onWrite = box.onWrite;
         const listeners: Record<number, (val: unknown) => void> = {};
+        const g = globalThis as unknown as {
+          __reanimatedUi?: UiRuntimeApi;
+          __workletsModuleProxy?: {
+            scheduleOnRNDirect?: (fn: unknown, a0: unknown) => void;
+          };
+        };
+        if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+          g.__reanimatedUi.registerMutable(mutableId, sync, sync.getBlocking());
+        }
         const notify = (val: unknown): void => {
           const keys = Object.keys(listeners);
           for (let i = 0; i < keys.length; i += 1) {
@@ -131,11 +196,6 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
             }
           }
           if (mutableId > 0 && typeof onWrite === 'function') {
-            const g = globalThis as unknown as {
-              __workletsModuleProxy?: {
-                scheduleOnRNDirect?: (fn: unknown, a0: unknown) => void;
-              };
-            };
             g.__workletsModuleProxy?.scheduleOnRNDirect?.(onWrite, mutableId);
           }
         };
@@ -145,39 +205,88 @@ function ensureNativeSharedValueSerializable(): WorkletsSyncApi | null {
           __mutableId: mutableId,
           __onUiWrite: onWrite,
           get value(): unknown {
+            if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+              g.__reanimatedUi.registerMutable(mutableId, sync, sync.getBlocking());
+              return g.__reanimatedUi.getMutableValue(mutableId);
+            }
             return sync.getBlocking();
           },
           set value(next: unknown) {
+            if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+              g.__reanimatedUi.registerMutable(mutableId, sync, sync.getBlocking());
+              g.__reanimatedUi.setMutableValue(mutableId, next);
+              return;
+            }
             sync.setBlocking(next);
             notify(next);
           },
           get(): unknown {
+            if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+              g.__reanimatedUi.registerMutable(mutableId, sync, sync.getBlocking());
+              return g.__reanimatedUi.getMutableValue(mutableId);
+            }
             return sync.getBlocking();
           },
           set(next: unknown): void {
+            if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+              g.__reanimatedUi.registerMutable(mutableId, sync, sync.getBlocking());
+            }
+            const cur =
+              mutableId > 0 && g.__reanimatedUi !== undefined
+                ? g.__reanimatedUi.getMutableValue(mutableId)
+                : sync.getBlocking();
             const v =
-              typeof next === 'function'
-                ? (next as (prev: unknown) => unknown)(sync.getBlocking())
-                : next;
+              typeof next === 'function' ? (next as (prev: unknown) => unknown)(cur) : next;
+            if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+              g.__reanimatedUi.setMutableValue(mutableId, v);
+              return;
+            }
             sync.setBlocking(v);
             notify(v);
           },
           modify(fn?: (prev: unknown) => unknown, forceUpdate = true): void {
-            const prev = sync.getBlocking();
+            if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+              g.__reanimatedUi.registerMutable(mutableId, sync, sync.getBlocking());
+            }
+            const prev =
+              mutableId > 0 && g.__reanimatedUi !== undefined
+                ? g.__reanimatedUi.getMutableValue(mutableId)
+                : sync.getBlocking();
             let updated = prev;
             if (typeof fn === 'function') {
               const res = fn(prev);
               updated = res !== undefined ? res : prev;
+              if (!forceUpdate) {
+                sync.setBlocking(updated);
+                return;
+              }
+              if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+                g.__reanimatedUi.setMutableValue(mutableId, updated);
+                return;
+              }
               sync.setBlocking(updated);
             }
             if (forceUpdate) {
+              if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+                g.__reanimatedUi.setMutableValue(mutableId, updated);
+                return;
+              }
               notify(updated);
             }
           },
           addListener(listenerID: number, listener: (val: unknown) => void): void {
+            if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+              g.__reanimatedUi.registerMutable(mutableId, sync, sync.getBlocking());
+              g.__reanimatedUi.addMutableListener(mutableId, listenerID, listener);
+              return;
+            }
             listeners[listenerID] = listener;
           },
           removeListener(listenerID: number): void {
+            if (mutableId > 0 && g.__reanimatedUi !== undefined) {
+              g.__reanimatedUi.removeMutableListener(mutableId, listenerID);
+              return;
+            }
             delete listeners[listenerID];
           },
         };
@@ -304,7 +413,7 @@ function driveAnimation<Value>(
       pendingStepCallback();
     }
     if (finished) {
-      dispatchAnimationCallback(animation.callback, true, animation.current as never);
+      animation.callback?.(true, animation.current as never);
     }
     return !finished;
   });
@@ -312,6 +421,21 @@ function driveAnimation<Value>(
 }
 
 function startAnimation<Value>(mutable: Mutable<Value>, animation: AnimationObject): void {
+  const mutableId = (mutable as unknown as { __mutableId?: number }).__mutableId;
+  const uiDesc = (animation as unknown as { __uiAnimDesc?: UiAnimDescriptor }).__uiAnimDesc;
+  if (
+    !IS_JEST &&
+    typeof mutableId === 'number' &&
+    mutableId > 0 &&
+    uiDesc !== undefined &&
+    ensureUiReanimatedEngine()
+  ) {
+    const worklets = ensureNativeSharedValueSerializable();
+    if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+      worklets.scheduleOnUI(uiSetMutableValue, mutableId, uiDesc);
+      return;
+    }
+  }
   if (animation.reduceMotion === true) {
     // Reduced motion: jump straight to the target value.
     cutAnimation(mutable);
@@ -332,25 +456,9 @@ function startAnimation<Value>(mutable: Mutable<Value>, animation: AnimationObje
   const previous = (mutable._animation ?? null) as AnimationObject | null;
   if (previous !== null && previous !== animation) {
     previous.cancelled = true;
-    dispatchAnimationCallback(previous.callback, false, mutable._value as never);
+    previous.callback?.(false, mutable._value as never);
   }
-  const hasNativeUi =
-    !IS_JEST &&
-    (globalThis as unknown as { __workletsModuleProxy?: unknown }).__workletsModuleProxy !==
-      undefined;
   mutable._animation = animation as AnimationObject<Value>;
-  if (hasNativeUi) {
-    const activeTs = getActiveTickTimestamp();
-    if (activeTs !== null) {
-      animation.onStart(animation, mutable._value, activeTs, previous);
-      driveAnimation(mutable);
-      return;
-    }
-    // Defer `onStart` to the first UI frame tick so it captures the UI
-    // animation clock (including `mockAnimationTimer()` in ReJest).
-    driveAnimation(mutable, { animation, previous });
-    return;
-  }
   animation.onStart(animation, mutable._value, monotonicNow(), previous);
   driveAnimation(mutable);
 }
@@ -372,6 +480,24 @@ function valueSetter<Value>(mutable: Mutable<Value>, next: Value): void {
   }
   cutAnimation(mutable);
   mutable._value = next;
+  const mutableId = (mutable as unknown as { __mutableId?: number }).__mutableId;
+  if (!IS_JEST && typeof mutableId === 'number' && mutableId > 0 && ensureUiReanimatedEngine()) {
+    const worklets = ensureNativeSharedValueSerializable();
+    if (worklets !== null && typeof worklets.runOnUISync === 'function') {
+      const settled = worklets.runOnUISync(uiSetMutableValue, mutableId, next, true);
+      if (Array.isArray(settled)) {
+        for (let i = 0; i < settled.length; i += 1) {
+          const item = settled[i]!;
+          const handler = rnSettleByMapperId.get(item.mapperId);
+          if (handler !== undefined) {
+            handler(item.style);
+          }
+        }
+      }
+    } else if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+      worklets.scheduleOnUI(uiSetMutableValue, mutableId, next);
+    }
+  }
   notifyListeners(mutable);
   emitWrite(mutable);
 }
@@ -497,6 +623,9 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
         ? new WeakRef(mutable as Mutable<unknown>)
         : (mutable as Mutable<unknown>)
     );
+    if (!IS_JEST && ensureUiReanimatedEngine() && typeof worklets?.scheduleOnUI === 'function') {
+      worklets.scheduleOnUI(uiRegisterMutable, mutableId, sync, initial, notifyUiSharedValueWrite);
+    }
   }
   mutables.add(mutable);
   return mutable;
@@ -504,8 +633,21 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
 
 /** Cancels the animation currently driving `sharedValue`, if any. */
 export function cancelAnimation<TValue>(sharedValue: Mutable<TValue> | { value: TValue }): void {
+  'worklet';
+  const g = globalThis as unknown as { __reanimatedUi?: UiRuntimeApi };
+  if (g.__reanimatedUi !== undefined) {
+    g.__reanimatedUi.cancelAnimation(sharedValue);
+    return;
+  }
   if (sharedValue === null || typeof sharedValue !== 'object') {
     return;
+  }
+  const mutableId = (sharedValue as unknown as { __mutableId?: number }).__mutableId;
+  if (!IS_JEST && typeof mutableId === 'number' && mutableId > 0 && ensureUiReanimatedEngine()) {
+    const worklets = ensureNativeSharedValueSerializable();
+    if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+      worklets.scheduleOnUI(uiCancelMutable, mutableId, false);
+    }
   }
   if ('_isReanimatedSharedValue' in sharedValue) {
     cutAnimation(sharedValue as Mutable<TValue>);

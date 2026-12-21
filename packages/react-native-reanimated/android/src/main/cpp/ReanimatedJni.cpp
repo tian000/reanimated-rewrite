@@ -97,6 +97,24 @@ Java_com_reanimatedrewrite_reanimated_ReanimatedModule_nativeInstallProxy(JNIEnv
       *runtime, "__reanimatedModuleProxy",
       facebook::jsi::Object::createFromHostObject(*runtime, proxy));
   rnr::platform::logInfo("installed __reanimatedModuleProxy");
+  // If the UI runtime was already created before nativeInstallProxy ran,
+  // install __reanimatedModuleProxy and UI hooks on it now.
+  extern void rnreanimated_install_on_ui(void* jsiRuntime);
+  using WithUiRuntimeFn = void (*)(void (*)(void*, void*), void*);
+  void* lib = dlopen("librnworklets.so", RTLD_NOLOAD | RTLD_LAZY);
+  if (lib == nullptr) {
+    lib = dlopen("librnworklets.so", RTLD_LAZY);
+  }
+  WithUiRuntimeFn withUi = nullptr;
+  if (lib != nullptr) {
+    withUi = reinterpret_cast<WithUiRuntimeFn>(dlsym(lib, "rnworklets_with_ui_runtime"));
+  }
+  if (withUi == nullptr) {
+    withUi = reinterpret_cast<WithUiRuntimeFn>(dlsym(RTLD_DEFAULT, "rnworklets_with_ui_runtime"));
+  }
+  if (withUi != nullptr) {
+    withUi([](void* uiRt, void*) { rnreanimated_install_on_ui(uiRt); }, nullptr);
+  }
   return JNI_TRUE;
 }
 

@@ -12,6 +12,8 @@ namespace rnr {
 
 namespace {
 
+thread_local std::function<void(uint64_t)>* tlActiveMapperDispatcher = nullptr;
+
 namespace jsi = facebook::jsi;
 using reanimated_core::PropList;
 using reanimated_core::PropMap;
@@ -53,6 +55,11 @@ const std::vector<const char*> kMethodNames = {
     "dispatchCommand",
     "onFrameTick",
     "droppedStaleCount",
+    "registerUiMapper",
+    "markUiMapperDirty",
+    "unregisterUiMapper",
+    "runUiFrameTick",
+    "flushViewOverlay",
 };
 
 // --- JSON of a prop value ---------------------------------------------------
@@ -321,7 +328,7 @@ const std::vector<const char*>& ReanimatedProxy::methodNames() {
 }
 
 double ReanimatedProxy::onFrameTick(double nowMs) RW_EXCLUDES(engineMu_) {
-  reanimated_core::ScopedLock guard(engineMu_);
+  reanimated_core::assertNoCoreLockHeldForJsi();
   const rc::FrameTickSummary summary = engine_.onFrameTick(nowMs);
   return static_cast<double>(summary.viewsFlushed);
 }
@@ -504,10 +511,6 @@ jsi::Value ReanimatedProxy::dispatch(jsi::Runtime& runtime, const std::string& n
         raw.data.index() == 5) {
       props = std::get<PropMap>(raw.data);
     }
-    reanimated_core::ScopedLock guard(engineMu_);
-    // `mountView` mints the (tag, generation) handle; staging with a hand-made
-    // generation would be dropped as stale, which is exactly what the overlay
-    // asserts against.
     const ViewHandle handle = engine_.overlay().mountView(viewTag);
     (void)engine_.overlay().stageProps(handle, std::move(props));
     return jsi::Value::undefined();
@@ -630,6 +633,48 @@ jsi::Value ReanimatedProxy::dispatch(jsi::Runtime& runtime, const std::string& n
   }
   if (name == "droppedStaleCount") {
     return jsi::Value(static_cast<double>(engine_.overlay().stats().droppedStaleCount));
+  }
+  if (name == "registerUiMapper") {
+    const uint64_t scopeId = static_cast<uint64_t>(std::max(0.0, numberAt(0)));
+    const int32_t priority = static_cast<int32_t>(numberAt(1));
+    auto slot = std::make_shared<uint64_t>(0);
+    const uint64_t id = engine_.mappers().registerMapper(scopeId, priority, [slot]() {
+      if (tlActiveMapperDispatcher != nullptr && *slot != 0) {
+        (*tlActiveMapperDispatcher)(*slot);
+      }
+    });
+    *slot = id;
+    return jsi::Value(static_cast<double>(id));
+  }
+  if (name == "markUiMapperDirty") {
+    const uint64_t id = static_cast<uint64_t>(std::max(0.0, numberAt(0)));
+    return jsi::Value(engine_.mappers().markDirty(id));
+  }
+  if (name == "unregisterUiMapper") {
+    const uint64_t id = static_cast<uint64_t>(std::max(0.0, numberAt(0)));
+    return jsi::Value(engine_.mappers().stopMapper(id));
+  }
+  if (name == "runUiFrameTick") {
+    const double nowMs = numberAt(0);
+    const jsi::Value dispatcherVal = argument(1);
+    if (dispatcherVal.isObject() && dispatcherVal.getObject(runtime).isFunction(runtime)) {
+      const jsi::Function dispatcher = dispatcherVal.getObject(runtime).getFunction(runtime);
+      std::function<void(uint64_t)> invoke = [&](uint64_t mapperId) {
+        reanimated_core::assertNoCoreLockHeldForJsi();
+        (void)dispatcher.call(runtime, jsi::Value(static_cast<double>(mapperId)));
+      };
+      std::function<void(uint64_t)>* previous = tlActiveMapperDispatcher;
+      tlActiveMapperDispatcher = &invoke;
+      const double flushed = onFrameTick(nowMs);
+      tlActiveMapperDispatcher = previous;
+      return jsi::Value(flushed);
+    }
+    return jsi::Value(onFrameTick(nowMs));
+  }
+  if (name == "flushViewOverlay") {
+    reanimated_core::assertNoCoreLockHeldForJsi();
+    const size_t flushed = engine_.overlay().flushToAdapter(adapter_);
+    return jsi::Value(static_cast<double>(flushed));
   }
   return jsi::Value::undefined();
 }
