@@ -61,9 +61,8 @@ struct WorkerEntry {
 
 // What a job for the React Native JS thread does.
 enum class RnJobKind : uint8_t {
-  CallCallee = 0,     // call a serializable (a worklet or an owned function)
-  CallRemote = 1,     // call a function owned by the JS runtime, by remote id
-  ReleaseRemote = 2,  // drop a remote function entry on the JS thread (P4)
+  CallCallee = 0,  // call a serializable (a worklet or an owned function)
+  CallRemote = 1,  // call a function owned by the JS runtime, by remote id
 };
 
 // A pending job for the React Native JS thread: values are already encoded in the

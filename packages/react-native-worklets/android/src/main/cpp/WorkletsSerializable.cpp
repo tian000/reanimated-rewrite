@@ -137,9 +137,6 @@ NativeSerializable::~NativeSerializable() {
       childTable_->releaseRef(slot, generation);
     }
   }
-  if (onDestroy_) {
-    onDestroy_();
-  }
 }
 
 void NativeSerializable::adoptChildRefs(std::weak_ptr<void> owner,
@@ -341,20 +338,6 @@ std::shared_ptr<facebook::jsi::Object> RemoteFunctionTable::object(uint32_t id) 
     return nullptr;
   }
   return found->second.object;
-}
-
-void RemoteFunctionTable::remove(uint32_t id) RW_EXCLUDES(mu_) {
-  std::shared_ptr<facebook::jsi::Object> dropped;
-  {
-    reanimated_core::ScopedLock guard(mu_);
-    const auto it = entries_.find(id);
-    if (it != entries_.end()) {
-      dropped = std::move(it->second.object);
-      entries_.erase(it);
-    }
-  }
-  // P5: destroy the jsi::Object after releasing mu_.
-  dropped.reset();
 }
 
 void RemoteFunctionTable::clear() RW_EXCLUDES(mu_) {

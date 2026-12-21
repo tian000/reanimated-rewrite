@@ -145,8 +145,6 @@ class NativeSerializable {
   [[nodiscard]] uint32_t remoteId() const noexcept { return remoteId_; }
 
   // Custom Serializable payload.
-  void setOnDestroy(std::function<void()> onDestroy) { onDestroy_ = std::move(onDestroy); }
-
   void setShouldPersistRemote(bool persist) noexcept { shouldPersistRemote_ = persist; }
   [[nodiscard]] bool shouldPersistRemote() const noexcept { return shouldPersistRemote_; }
 
@@ -266,7 +264,6 @@ class NativeSerializable {
   std::weak_ptr<void> childTableOwner_{};
   SerializableTable* childTable_{nullptr};
   std::vector<std::pair<uint32_t, uint32_t>> childRefs_;
-  std::function<void()> onDestroy_;
 };
 
 // The JS-visible reference: a HostObject that carries the generation-checked
@@ -393,7 +390,6 @@ class RemoteFunctionTable {
   // before runtime teardown (P4).
   std::shared_ptr<facebook::jsi::Object> object(uint32_t id) const RW_EXCLUDES(mu_);
 
-  void remove(uint32_t id) RW_EXCLUDES(mu_);
   void clear() RW_EXCLUDES(mu_);
   [[nodiscard]] uint32_t liveCount() const RW_EXCLUDES(mu_);
 
