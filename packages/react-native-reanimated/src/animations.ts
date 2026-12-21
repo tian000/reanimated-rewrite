@@ -881,6 +881,11 @@ const withDelayImpl = <T extends AnimatableValue>(
       const finished = animation.onFrame(animation, timestamp);
       delayed.current = animation.current as never;
       delayed.__normalized = animation.__normalized;
+      const innerStep = animation as unknown as { __stepCompleted?: boolean };
+      if (innerStep.__stepCompleted) {
+        (delayed as unknown as { __stepCompleted?: boolean }).__stepCompleted = true;
+        innerStep.__stepCompleted = false;
+      }
       return finished;
     },
   };
@@ -1104,12 +1109,22 @@ function startStyleAnimations(style: unknown, current: unknown, timestamp: Times
   }
 }
 
-function stepStyleAnimations(style: unknown, timestamp: Timestamp): boolean {
+function stepStyleAnimations(
+  style: unknown,
+  timestamp: Timestamp,
+  stepOut?: { completed: boolean }
+): boolean {
   if (isAnimationObject(style)) {
     if (style.finished) {
       return true;
     }
+    const stepFlag = style as unknown as { __stepCompleted?: boolean };
+    stepFlag.__stepCompleted = false;
     const done = style.onFrame(style, timestamp);
+    if (stepFlag.__stepCompleted && stepOut !== undefined) {
+      stepOut.completed = true;
+      stepFlag.__stepCompleted = false;
+    }
     if (done) {
       style.finished = true;
       if (
@@ -1140,7 +1155,7 @@ function stepStyleAnimations(style: unknown, timestamp: Timestamp): boolean {
   }
   let allFinished = true;
   for (const value of Object.values(style as Record<string, unknown>)) {
-    if (!stepStyleAnimations(value, timestamp)) {
+    if (!stepStyleAnimations(value, timestamp, stepOut)) {
       allFinished = false;
     }
   }
@@ -1186,7 +1201,11 @@ export function withStyleAnimation(
       nextAnimation.current = materializeStyle(styleAnimations, current) as StyleProps;
     },
     onFrame(nextAnimation, timestamp) {
-      const finished = stepStyleAnimations(styleAnimations, timestamp);
+      const stepOut = { completed: false };
+      const finished = stepStyleAnimations(styleAnimations, timestamp, stepOut);
+      if (stepOut.completed) {
+        (nextAnimation as unknown as { __stepCompleted?: boolean }).__stepCompleted = true;
+      }
       nextAnimation.current = materializeStyle(styleAnimations, nextAnimation.current) as StyleProps;
       return finished;
     },
