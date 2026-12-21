@@ -30,6 +30,43 @@ export function getViewProp<T>(
   propName: string,
   component?: unknown
 ): Promise<T> {
+  if (
+    (propName === 'top' || propName === 'left') &&
+    component !== undefined &&
+    component !== null
+  ) {
+    const comp = component as {
+      measure?: (
+        cb: (x: number, y: number, w: number, h: number, pageX: number, pageY: number) => void
+      ) => void;
+      _internalInstanceHandle?: { stateNode?: { node?: unknown } };
+    };
+    const fabricUi = (
+      globalThis as unknown as {
+        nativeFabricUIManager?: {
+          measure?: (
+            node: unknown,
+            cb: (x: number, y: number, w: number, h: number, pageX: number, pageY: number) => void
+          ) => void;
+        };
+      }
+    ).nativeFabricUIManager;
+    const shadowNode = comp._internalInstanceHandle?.stateNode?.node;
+    if (fabricUi !== undefined && typeof fabricUi.measure === 'function' && shadowNode !== undefined) {
+      return new Promise<T>((resolve) => {
+        fabricUi.measure!(shadowNode, (x, y) => {
+          resolve(String(propName === 'top' ? y : x) as unknown as T);
+        });
+      });
+    }
+    if (typeof comp.measure === 'function') {
+      return new Promise<T>((resolve) => {
+        comp.measure!((x, y) => {
+          resolve(String(propName === 'top' ? y : x) as unknown as T);
+        });
+      });
+    }
+  }
   const proxy = (
     globalThis as unknown as {
       __reanimatedModuleProxy?: {
