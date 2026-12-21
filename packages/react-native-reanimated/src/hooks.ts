@@ -37,7 +37,12 @@ import {
 import { getReact, viewTagOf, type HostInstanceLike } from './internal/react';
 import { findNodeHandle } from './platformFunctions/findNodeHandle';
 import { isSensorAvailable, registerSensor, unregisterSensor } from './core';
-import { addFrameTask, pendingFrameTasks, removeFrameTask } from './internal/frameLoop';
+import {
+  addFrameTask,
+  isMockedAnimationTimer,
+  pendingFrameTasks,
+  removeFrameTask,
+} from './internal/frameLoop';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { startMapper, stopMapper } from './mappers';
 import { isSettlingAnimation, makeMutable, silentStopAnimation } from './mutables';
@@ -289,7 +294,7 @@ function createStyleUpdater<Style extends StyleProps>(
       }
     } else if (shouldSyncReact) {
       const hasLeftOrTop = nextKeys.has('left') || nextKeys.has('top');
-      if (settlingUiPromise !== null && !hasLeftOrTop) {
+      if (settlingUiPromise !== null && (isMockedAnimationTimer() || !hasLeftOrTop)) {
         settlingUiPromise.then(
           () => {
             for (const subscriber of Array.from(state.subscribers)) {
