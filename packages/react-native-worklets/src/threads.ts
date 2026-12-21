@@ -161,20 +161,33 @@ function settleUiAsync(id: number, ok: boolean, value: unknown): void {
   }
 }
 
+function uiAsyncRunner(
+  fn: (...args: unknown[]) => unknown,
+  args: unknown[],
+  resolve: (value: unknown) => void,
+  reject: (error: unknown) => void
+): void {
+  'worklet';
+  try {
+    const res = fn(...args);
+    scheduleOnRN(resolve, res);
+  } catch (error) {
+    scheduleOnRN(reject, error);
+  }
+}
+
 function runOnUIAsyncFromRN<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
   args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
-    scheduleOnUI(() => {
-      'worklet';
-      try {
-        const res = worklet(...args);
-        scheduleOnRN(resolve, res);
-      } catch (error) {
-        scheduleOnRN(reject, error);
-      }
-    });
+    scheduleOnUI(
+      uiAsyncRunner,
+      worklet as (...args: unknown[]) => unknown,
+      args,
+      resolve as (v: unknown) => void,
+      reject
+    );
   });
 }
 
