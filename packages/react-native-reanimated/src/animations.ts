@@ -683,6 +683,7 @@ export type DecayConfig = {
   clamp?: number[];
   rubberBandEffect?: boolean;
   rubberBandFactor?: number;
+  velocityFactor?: number;
   reduceMotion?: ReduceMotion;
 };
 
@@ -695,6 +696,7 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
   return defineAnimatableAnimation<AnimationObject>(startValue, () => {
     const deceleration = userConfig.deceleration ?? DEFAULT_DECELERATION;
     const velocity = userConfig.velocity ?? 0;
+    const velocityFactor = userConfig.velocityFactor ?? 1;
     const clampRange = userConfig.clamp;
     const rubberBandFactor = userConfig.rubberBandFactor ?? DEFAULT_RUBBER_BAND_FACTOR;
     const animation: AnimationObject = {
@@ -722,38 +724,51 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
           nextAnimation.current = nextAnimation.startValue;
           return false;
         }
-        const kv = Math.pow(deceleration, elapsed / 10);
-        const currentVelocity = (nextAnimation.velocity as number) * kv;
-        nextAnimation.velocity = currentVelocity;
-        let position = (nextAnimation.current as number) + (currentVelocity * dt) / 1000;
+        const kv = Math.pow(deceleration, dt / 10);
+        let currentVelocity = (nextAnimation.velocity as number) * kv;
+        let position = (nextAnimation.current as number) + (currentVelocity * velocityFactor * dt) / 1000;
+        let clampedOvershoot = 0;
         if (clampRange !== undefined && clampRange.length === 2) {
           const [min, max] = clampRange;
           if (position < min) {
-            position = min;
             if (!userConfig.rubberBandEffect) {
               nextAnimation.current = min;
+              nextAnimation.toValue = min;
               nextAnimation.velocity = 0;
               nextAnimation.startTime = 0;
               return true;
             }
+            clampedOvershoot = min - position;
+            currentVelocity += clampedOvershoot * rubberBandFactor * (dt / 16);
           } else if (position > max) {
-            position = max;
             if (!userConfig.rubberBandEffect) {
               nextAnimation.current = max;
+              nextAnimation.toValue = max;
               nextAnimation.velocity = 0;
               nextAnimation.startTime = 0;
               return true;
             }
+            clampedOvershoot = max - position;
+            currentVelocity += clampedOvershoot * rubberBandFactor * (dt / 16);
           }
           nextAnimation.toValue = position;
         }
+        nextAnimation.velocity = currentVelocity;
         nextAnimation.current = position;
         nextAnimation.__normalized = normalizeProgress(
           position,
           nextAnimation.startValue as number,
           (nextAnimation.toValue as number) ?? position
         );
-        if (!Number.isFinite(currentVelocity) || Math.abs(currentVelocity) < 1) {
+        if (
+          !Number.isFinite(currentVelocity) ||
+          (Math.abs(currentVelocity * velocityFactor) < 1 && Math.abs(clampedOvershoot) < 0.5)
+        ) {
+          if (clampRange !== undefined && clampRange.length === 2 && userConfig.rubberBandEffect) {
+            const [min, max] = clampRange;
+            if (position < min) nextAnimation.current = min;
+            else if (position > max) nextAnimation.current = max;
+          }
           nextAnimation.startTime = 0;
           return true;
         }
@@ -911,7 +926,26 @@ export function withSequence<T extends AnimatableValue>(
 ): T {
   const hasReduceMotion = typeof args[0] === 'string' && args.length > 1;
   const reduceMotion = hasReduceMotion ? (args[0] as ReduceMotion) : undefined;
-  const animations = (hasReduceMotion ? args.slice(1) : args) as unknown as AnimationObject[];
+  const rawAnimations = hasReduceMotion ? args.slice(1) : args;
+  const animations: AnimationObject[] = rawAnimations.map((entry) => {
+    if (isAnimationObject(entry)) {
+      return entry;
+    }
+    const instant: AnimationObject = {
+      current: entry as AnimatableValue,
+      toValue: entry as AnimatableValue,
+      onStart(nextAnim) {
+        nextAnim.current = entry as AnimatableValue;
+        nextAnim.__normalized = 1;
+      },
+      onFrame(nextAnim) {
+        nextAnim.current = entry as AnimatableValue;
+        nextAnim.__normalized = 1;
+        return true;
+      },
+    };
+    return instant;
+  });
   const first = animations[0];
   const wrapped: AnimationObject & HigherOrderAnimation = {
     ...first,

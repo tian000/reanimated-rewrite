@@ -619,6 +619,11 @@ function ensureAnimatedRefSerializable(): WorkletsBridgeApi | null {
         const fn = (): number | null => sync.getBlocking();
         (fn as unknown as { getTag: () => number | null }).getTag = (): number | null =>
           sync.getBlocking();
+        Object.defineProperty(fn, 'value', {
+          get: (): number | null => sync.getBlocking(),
+          enumerable: true,
+          configurable: true,
+        });
         return fn;
       },
     });
