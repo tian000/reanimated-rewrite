@@ -7,6 +7,7 @@
  * timeline is produced here from `requestAnimationFrame` with a timer fallback.
  */
 import { IS_JEST, monotonicNow, scheduleFrame, tryRequire } from './runtime';
+import { setFrameBatching } from '../mappers';
 
 interface WorkletsLoopApi {
   WorkletsModule?: unknown;
@@ -62,25 +63,30 @@ function tick(timestamp: number): void {
   running = false;
   handle = null;
   const finished: number[] = [];
-  for (const entry of tasks.values()) {
-    let keepRunning = false;
-    try {
-      keepRunning = entry.task(timestamp);
-    } catch (error) {
-      keepRunning = false;
-      // A throwing task must not stall the whole loop.
-      const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
-        ?.env;
-      if (env?.NODE_ENV !== 'production') {
-        console.error(error);
+  setFrameBatching(true);
+  try {
+    for (const entry of Array.from(tasks.values())) {
+      let keepRunning = false;
+      try {
+        keepRunning = entry.task(timestamp);
+      } catch (error) {
+        keepRunning = false;
+        // A throwing task must not stall the whole loop.
+        const env = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+          .process?.env;
+        if (env?.NODE_ENV !== 'production') {
+          console.error(error);
+        }
+      }
+      if (!keepRunning) {
+        finished.push(entry.id);
       }
     }
-    if (!keepRunning) {
-      finished.push(entry.id);
+    for (const id of finished) {
+      tasks.delete(id);
     }
-  }
-  for (const id of finished) {
-    tasks.delete(id);
+  } finally {
+    setFrameBatching(false);
   }
   ensureLoop();
 }

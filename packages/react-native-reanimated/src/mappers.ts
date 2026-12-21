@@ -47,10 +47,25 @@ function attachObservers(): void {
 }
 
 let isFlushing = false;
+let batchingWrites = false;
+let pendingBatchFlush = false;
+
+/** Defers mapper flushes while a frame tick steps multiple animations. */
+export function setFrameBatching(active: boolean): void {
+  batchingWrites = active;
+  if (!active && pendingBatchFlush) {
+    pendingBatchFlush = false;
+    scheduleFlush();
+  }
+}
 
 /** Coalesces mapper runs; flushes synchronously when not already inside a flush. */
 export function scheduleFlush(): void {
   if (isFlushing) {
+    return;
+  }
+  if (batchingWrites) {
+    pendingBatchFlush = true;
     return;
   }
   runDirtyMappers();
