@@ -22,6 +22,7 @@ import { ReduceMotion } from './commonTypes';
 import { Easing, resolveEasing } from './easing';
 import { isColor } from './colors';
 import { interpolateColor } from './interpolateColor';
+import { tryRequire } from './internal/runtime';
 import { isAnimationObject } from './mutables';
 import { getReduceMotionForAnimation } from './reducedMotion';
 import { logger } from './logger';
@@ -1056,7 +1057,34 @@ function startStyleAnimations(style: unknown, current: unknown, timestamp: Times
 
 function stepStyleAnimations(style: unknown, timestamp: Timestamp): boolean {
   if (isAnimationObject(style)) {
-    return style.onFrame(style, timestamp);
+    if (style.finished) {
+      return true;
+    }
+    const done = style.onFrame(style, timestamp);
+    if (done) {
+      style.finished = true;
+      if (
+        !('animationIndex' in style) &&
+        typeof style.callback === 'function' &&
+        '__workletHash' in style.callback
+      ) {
+        const cb = style.callback;
+        const val = style.current;
+        const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
+        const worklets =
+          g.__workletsModuleProxy !== undefined
+            ? tryRequire<{
+                scheduleOnUI?: (fn: unknown, ...a: unknown[]) => void;
+              }>('react-native-worklets')
+            : null;
+        if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
+          worklets.scheduleOnUI(cb, true, val);
+        } else {
+          cb(true, val as never);
+        }
+      }
+    }
+    return done;
   }
   if (style === null || typeof style !== 'object') {
     return true;

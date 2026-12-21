@@ -887,6 +887,8 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
       onScrollWorklet as (event: Record<string, unknown>, ctx: Record<string, unknown>) => void
     );
     return () => {
+      handlersRef.current = {};
+      processedRef.current = null;
       const cleanupWorklets = getNativeWorkletsBridge();
       if (cleanupWorklets !== null && typeof cleanupWorklets.scheduleOnUI === 'function') {
         cleanupWorklets.scheduleOnUI((id: number) => {
