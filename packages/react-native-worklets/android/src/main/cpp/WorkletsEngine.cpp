@@ -3474,8 +3474,7 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
   serializables_.retainRef(mSlot, mGen);
   std::weak_ptr<WorkletsEngine> weak = weak_from_this();
   std::shared_ptr<NativeSerializable> scopedRelease(
-      minted.get(), [weak, minted, mSlot, mGen](NativeSerializable*) mutable {
-        minted.reset();
+      minted.get(), [weak, mSlot, mGen](NativeSerializable*) {
         if (const std::shared_ptr<WorkletsEngine> eng = weak.lock()) {
           eng->serializables_.releaseRef(mSlot, mGen);
         }
