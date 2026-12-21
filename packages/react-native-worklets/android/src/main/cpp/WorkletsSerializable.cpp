@@ -70,26 +70,47 @@ void SynchronizableSlot::waitUntilUnlockedLocked(std::unique_lock<std::mutex>& l
   cv_.wait(lock, [this, self]() { return lockDepth_ == 0 || lockOwner_ == self; });
 }
 
-std::shared_ptr<const reanimated_core::Frame> SynchronizableSlot::takeDirty() {
+SynchronizableValue SynchronizableSlot::takeDirty() {
   std::unique_lock<std::mutex> guard(mu_);
   waitUntilUnlockedLocked(guard);
   dirty_ = false;
   reads_ += 1;
-  return frame_;
+  return SynchronizableValue{scalarKind_, numberValue_, boolValue_, frame_};
 }
 
-std::shared_ptr<const reanimated_core::Frame> SynchronizableSlot::read() {
+SynchronizableValue SynchronizableSlot::read() {
   std::unique_lock<std::mutex> guard(mu_);
   waitUntilUnlockedLocked(guard);
   reads_ += 1;
-  return frame_;
+  return SynchronizableValue{scalarKind_, numberValue_, boolValue_, frame_};
 }
 
 void SynchronizableSlot::write(std::shared_ptr<const reanimated_core::Frame> next) {
   RW_ASSERT(next != nullptr);
   std::unique_lock<std::mutex> guard(mu_);
   waitUntilUnlockedLocked(guard);
+  scalarKind_ = SynchronizableScalarKind::Frame;
   frame_ = std::move(next);
+  dirty_ = true;
+  writes_ += 1;
+}
+
+void SynchronizableSlot::writeNumber(double value) {
+  std::unique_lock<std::mutex> guard(mu_);
+  waitUntilUnlockedLocked(guard);
+  scalarKind_ = SynchronizableScalarKind::Number;
+  numberValue_ = value;
+  frame_.reset();
+  dirty_ = true;
+  writes_ += 1;
+}
+
+void SynchronizableSlot::writeBool(bool value) {
+  std::unique_lock<std::mutex> guard(mu_);
+  waitUntilUnlockedLocked(guard);
+  scalarKind_ = SynchronizableScalarKind::Bool;
+  boolValue_ = value;
+  frame_.reset();
   dirty_ = true;
   writes_ += 1;
 }

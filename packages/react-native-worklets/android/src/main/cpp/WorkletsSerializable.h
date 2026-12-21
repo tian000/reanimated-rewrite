@@ -60,8 +60,22 @@ inline constexpr uint8_t kSerializableKindCount = 12;
 
 [[nodiscard]] const char* serializableKindName(SerializableKind kind) noexcept;
 
-// A Synchronizable's value: one immutable frame plus the dirty flag and the
-// explicit lock the published API exposes. RankedMutex, never held across JSI.
+enum class SynchronizableScalarKind : uint8_t {
+  Frame = 0,
+  Number = 1,
+  Bool = 2,
+};
+
+struct SynchronizableValue {
+  SynchronizableScalarKind kind{SynchronizableScalarKind::Frame};
+  double numberValue{0.0};
+  bool boolValue{false};
+  std::shared_ptr<const reanimated_core::Frame> frame;
+};
+
+// A Synchronizable's value: one immutable frame (or zero-alloc scalar fast
+// path for number/bool) plus the dirty flag and the explicit lock the
+// published API exposes. Never held across JSI.
 class SynchronizableSlot {
  public:
   SynchronizableSlot(std::shared_ptr<const reanimated_core::Frame> initial, bool isFixed);
@@ -71,11 +85,13 @@ class SynchronizableSlot {
   SynchronizableSlot& operator=(const SynchronizableSlot&) = delete;
 
   // Reads the value and consumes the dirty flag (getDirty semantics).
-  std::shared_ptr<const reanimated_core::Frame> takeDirty();
+  SynchronizableValue takeDirty();
   // Reads the value without touching the dirty flag (getBlocking semantics).
-  std::shared_ptr<const reanimated_core::Frame> read();
+  SynchronizableValue read();
   // Publishes a new value and marks it dirty.
   void write(std::shared_ptr<const reanimated_core::Frame> next);
+  void writeNumber(double value);
+  void writeBool(bool value);
 
   // Explicit lock/unlock pair of the published API. Blocks foreign threads
   // until the lock owner unlocks; recursive for the owning thread.
@@ -91,6 +107,9 @@ class SynchronizableSlot {
 
   mutable std::mutex mu_;
   std::condition_variable cv_;
+  SynchronizableScalarKind scalarKind_{SynchronizableScalarKind::Frame};
+  double numberValue_{0.0};
+  bool boolValue_{false};
   std::shared_ptr<const reanimated_core::Frame> frame_;
   bool dirty_{true};
   bool isFixed_{false};

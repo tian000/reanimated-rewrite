@@ -2790,9 +2790,17 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
   object.setProperty(runtime, "__synchronizableRef", jsi::Value(true));
   object.setProperty(runtime, kNativeHandleProperty, makeReference(context, serializable));
 
-  const auto readValue = [weak, slot, runtimeId](jsi::Runtime& rt,
-                                                 std::shared_ptr<const reanimated_core::Frame> frame) {
-    if (frame == nullptr) {
+  const auto readValue = [weak, runtimeId](jsi::Runtime& rt,
+                                           const SynchronizableValue& stored) -> jsi::Value {
+    switch (stored.kind) {
+      case SynchronizableScalarKind::Number:
+        return jsi::Value(stored.numberValue);
+      case SynchronizableScalarKind::Bool:
+        return jsi::Value(stored.boolValue);
+      case SynchronizableScalarKind::Frame:
+        break;
+    }
+    if (stored.frame == nullptr) {
       return jsi::Value::undefined();
     }
     const std::shared_ptr<WorkletsEngine> engine = weak.lock();
@@ -2804,7 +2812,7 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
       return jsi::Value::undefined();
     }
     bool decoded = false;
-    jsi::Value value = engine->codec_.decode(*context, *frame, decoded);
+    jsi::Value value = engine->codec_.decode(*context, *stored.frame, decoded);
     return decoded ? std::move(value) : jsi::Value::undefined();
   };
 
@@ -2822,7 +2830,32 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
           [readValue, slot](jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
             return readValue(rt, slot->read());
           }));
-  const auto writeValue = [weak, slot, runtimeId](jsi::Runtime& rt, const jsi::Value& value) {
+  const auto publishValue = [slot](WorkletsEngine& engine,
+                                   RuntimeContext& context,
+                                   const jsi::Value& next) {
+    if (next.isNumber()) {
+      slot->writeNumber(next.asNumber());
+      return;
+    }
+    if (next.isBool()) {
+      slot->writeBool(next.getBool());
+      return;
+    }
+    std::shared_ptr<const reanimated_core::Frame> frame = engine.codec_.encode(context, next);
+    if (frame != nullptr) {
+      slot->write(std::move(frame));
+    }
+  };
+  const auto writeValue = [weak, slot, runtimeId, readValue, publishValue](
+                              jsi::Runtime& rt, const jsi::Value& value) {
+    if (value.isNumber()) {
+      slot->writeNumber(value.asNumber());
+      return;
+    }
+    if (value.isBool()) {
+      slot->writeBool(value.getBool());
+      return;
+    }
     const std::shared_ptr<WorkletsEngine> engine = weak.lock();
     if (engine == nullptr) {
       return;
@@ -2839,25 +2872,12 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
       };
       (void)slot->lock();
       SlotUnlockGuard unlockGuard{slot};
-      jsi::Value current;
-      if (const std::shared_ptr<const reanimated_core::Frame> frame = slot->read()) {
-        bool decoded = false;
-        current = engine->codec_.decode(*context, *frame, decoded);
-        if (!decoded) {
-          current = jsi::Value::undefined();
-        }
-      }
+      jsi::Value current = readValue(rt, slot->read());
       next = next.getObject(rt).getFunction(rt).call(rt, current);
-      std::shared_ptr<const reanimated_core::Frame> frame = engine->codec_.encode(*context, next);
-      if (frame != nullptr) {
-        slot->write(std::move(frame));
-      }
+      publishValue(*engine, *context, next);
       return;
     }
-    std::shared_ptr<const reanimated_core::Frame> frame = engine->codec_.encode(*context, next);
-    if (frame != nullptr) {
-      slot->write(std::move(frame));
-    }
+    publishValue(*engine, *context, next);
   };
   object.setProperty(
       runtime, "setBlocking",
