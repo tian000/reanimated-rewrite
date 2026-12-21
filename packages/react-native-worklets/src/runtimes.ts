@@ -488,7 +488,7 @@ export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
     __workletsNextAsyncId?: number;
     __workletsPendingAsync?: Record<
       number,
-      { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void; targetId?: number }
     >;
     __workletsModuleProxy?: {
       scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
@@ -515,6 +515,7 @@ export function runOnRuntimeAsync<Args extends unknown[], ReturnValue>(
       g.__workletsPendingAsync[nextId] = {
         resolve: resolve as (v: unknown) => void,
         reject,
+        targetId,
       };
       try {
         g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(targetId, workletAsyncRunner, [
@@ -546,7 +547,7 @@ export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
     __workletsNextAsyncId?: number;
     __workletsPendingAsync?: Record<
       number,
-      { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void; targetId?: number }
     >;
     __workletsModuleProxy?: {
       scheduleOnRuntimeWithId?: (id: number, fn: unknown, args?: unknown[]) => void;
@@ -568,6 +569,7 @@ export function runOnRuntimeAsyncWithId<Args extends unknown[], ReturnValue>(
       g.__workletsPendingAsync[nextId] = {
         resolve: resolve as (v: unknown) => void,
         reject,
+        targetId: runtimeId,
       };
       try {
         g.__workletsModuleProxy?.scheduleOnRuntimeWithId?.(runtimeId, workletAsyncRunner, [
@@ -606,6 +608,10 @@ export function abortWorkletRuntime(runtimeId: number): boolean {
   'worklet';
   const g = globalThis as unknown as {
     _WORKLET?: boolean;
+    __workletsPendingAsync?: Record<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: unknown) => void; targetId?: number }
+    >;
     __workletsModuleProxy?: { abortWorkletRuntime?: (id: number) => boolean };
   };
   if (g._WORKLET === true) {
@@ -613,7 +619,24 @@ export function abortWorkletRuntime(runtimeId: number): boolean {
       g.__workletsModuleProxy !== undefined &&
       typeof g.__workletsModuleProxy.abortWorkletRuntime === 'function'
     ) {
-      return g.__workletsModuleProxy.abortWorkletRuntime(runtimeId);
+      const aborted = g.__workletsModuleProxy.abortWorkletRuntime(runtimeId);
+      if (aborted && g.__workletsPendingAsync !== undefined) {
+        const map = g.__workletsPendingAsync;
+        const keys = Object.keys(map);
+        for (let i = 0; i < keys.length; i++) {
+          const k = Number(keys[i]);
+          const entry = map[k];
+          if (entry !== undefined && entry.targetId === runtimeId) {
+            delete map[k];
+            entry.reject(
+              new Error(
+                '[Worklets] The Worklet Runtime was aborted or destroyed before the worklet finished.'
+              )
+            );
+          }
+        }
+      }
+      return aborted;
     }
     return false;
   }

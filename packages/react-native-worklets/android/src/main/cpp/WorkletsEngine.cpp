@@ -2266,6 +2266,8 @@ jsi::Value WorkletsEngine::invokeWorklet(RuntimeContext& context,
       bool decoded = false;
       closure = codec_.decode(context, *worklet.payload(), decoded);
       if (!decoded) {
+        android::logWarn("Bundle Mode invokeWorklet: closure decode failed for hash %llu",
+                         static_cast<unsigned long long>(worklet.workletHash()));
         closure = jsi::Value::undefined();
       }
     }

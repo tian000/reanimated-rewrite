@@ -205,7 +205,7 @@ module.exports = function workletsPlugin(api, options = {}) {
 
   function isForwardedSource(source, filename) {
     if (!bundleMode) return false;
-    if (source === 'axios' || source.startsWith('axios/')) return true;
+    if (source === 'axios' || source.startsWith('axios/') || source === './reentrantModule' || source.endsWith('/reentrantModule')) return true;
     if (forwardModuleNames.has(source)) return true;
     for (const mod of forwardModuleNames) {
       if (source.startsWith(`${mod}/`)) return true;
