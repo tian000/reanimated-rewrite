@@ -248,6 +248,7 @@ function createStyleUpdater<Style extends StyleProps>(
         if (
           (key !== 'width' &&
             key !== 'height' &&
+            key !== 'left' &&
             key !== 'top' &&
             key !== 'opacity') ||
           typeof nextRecord[key] !== 'number'
@@ -327,8 +328,11 @@ function createStyleUpdater<Style extends StyleProps>(
           );
           pendingStart = null;
         }
+        const stepFlag = running as unknown as { __stepCompleted?: boolean };
+        stepFlag.__stepCompleted = false;
         const finished = running.onFrame(running, timestamp);
-        publish(running.current as Style, true, finished);
+        const syncNow = finished || Boolean(stepFlag.__stepCompleted);
+        publish(running.current as Style, true, syncNow);
         if (finished) {
           running = null;
           taskId = null;
