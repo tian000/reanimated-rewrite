@@ -161,58 +161,20 @@ function settleUiAsync(id: number, ok: boolean, value: unknown): void {
   }
 }
 
-function uiAsyncRunner(
-  fn: (...args: unknown[]) => unknown,
-  args: unknown[],
-  id: number,
-  settle: (id: number, ok: boolean, value: unknown) => void
-): void {
-  'worklet';
-  const proxy = (
-    globalThis as unknown as {
-      __workletsModuleProxy?: {
-        scheduleOnRNDirect?: (
-          fn: unknown,
-          a0: unknown,
-          a1: unknown,
-          a2: unknown
-        ) => void;
-      };
-    }
-  ).__workletsModuleProxy;
-  try {
-    const res = fn(...args);
-    if (proxy !== undefined && typeof proxy.scheduleOnRNDirect === 'function') {
-      proxy.scheduleOnRNDirect(settle, id, true, res);
-    } else {
-      settle(id, true, res);
-    }
-  } catch (error) {
-    if (proxy !== undefined && typeof proxy.scheduleOnRNDirect === 'function') {
-      proxy.scheduleOnRNDirect(settle, id, false, error);
-    } else {
-      settle(id, false, error);
-    }
-  }
-}
-
 function runOnUIAsyncFromRN<Args extends unknown[], ReturnValue>(
   worklet: (...args: Args) => ReturnValue,
   args: Args
 ): Promise<ReturnValue> {
   return new Promise<ReturnValue>((resolve, reject) => {
-    const id = nextUiAsyncId++;
-    pendingUiAsync.set(id, {
-      resolve: resolve as (v: unknown) => void,
-      reject,
+    scheduleOnUI(() => {
+      'worklet';
+      try {
+        const res = worklet(...args);
+        scheduleOnRN(resolve, res);
+      } catch (error) {
+        scheduleOnRN(reject, error);
+      }
     });
-    scheduleOnUI(
-      uiAsyncRunner,
-      worklet as (...args: unknown[]) => unknown,
-      args,
-      id,
-      settleUiAsync
-    );
   });
 }
 
