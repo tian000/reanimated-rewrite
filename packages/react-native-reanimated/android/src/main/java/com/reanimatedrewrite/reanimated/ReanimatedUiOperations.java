@@ -168,7 +168,11 @@ public final class ReanimatedUiOperations {
       if (context == null) {
         return false;
       }
-      Runnable attach =
+      final android.os.Handler mainHandler =
+          new android.os.Handler(android.os.Looper.getMainLooper());
+      final int[] attempts = new int[] {0};
+      final Runnable[] attachRef = new Runnable[1];
+      attachRef[0] =
           () -> {
             try {
               android.view.View view = uiManager.resolveView(viewTag);
@@ -179,15 +183,20 @@ public final class ReanimatedUiOperations {
                             viewTag,
                             com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(scrollX),
                             com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(scrollY)));
+                return;
               }
             } catch (RuntimeException ignored) {
-              // View may not be mounted yet or already detached.
+              // View may not be mounted yet; retry briefly.
+            }
+            if (attempts[0] < 10) {
+              attempts[0] += 1;
+              mainHandler.postDelayed(attachRef[0], 50);
             }
           };
       if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-        attach.run();
+        attachRef[0].run();
       } else {
-        context.runOnUiQueueThread(attach);
+        mainHandler.post(attachRef[0]);
       }
       return true;
     }
