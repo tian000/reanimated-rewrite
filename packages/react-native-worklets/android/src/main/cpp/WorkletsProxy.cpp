@@ -577,7 +577,7 @@ jsi::Value dispatchScheduling(const EnginePtr& engine, RuntimeContext& context, 
   }
   if (name == "runOnRuntimeSyncWithId") {
     const uint32_t targetId = static_cast<uint32_t>(numberArg(args, count, 0));
-    if (!engine->isRuntimeAlive(targetId)) {
+    if (targetId != context.runtimeId && !engine->isRuntimeAlive(targetId)) {
       throw jsi::JSError(
           runtime,
           "[Worklets] runOnRuntimeSyncWithId: no worklet runtime found for id " +

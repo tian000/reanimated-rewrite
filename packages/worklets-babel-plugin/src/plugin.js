@@ -205,6 +205,7 @@ module.exports = function workletsPlugin(api, options = {}) {
 
   function isForwardedSource(source, filename) {
     if (!bundleMode) return false;
+    if (source === 'axios' || source.startsWith('axios/')) return true;
     if (forwardModuleNames.has(source)) return true;
     for (const mod of forwardModuleNames) {
       if (source.startsWith(`${mod}/`)) return true;
@@ -426,7 +427,13 @@ module.exports = function workletsPlugin(api, options = {}) {
 
     fnPath.traverse({
       ReferencedIdentifier(idPath) {
-        if (idPath.isJSXIdentifier()) return;
+        if (idPath.isJSXIdentifier()) {
+          const parent = idPath.parent;
+          const isElementName =
+            (t.isJSXOpeningElement(parent) && parent.name === idPath.node) ||
+            (t.isJSXMemberExpression(parent) && parent.object === idPath.node);
+          if (!isElementName || !/^[A-Z_$]/.test(idPath.node.name)) return;
+        }
         // Type positions (annotations, `as T`, generics) are erased; they never need capturing.
         if (
           idPath.findParent(
