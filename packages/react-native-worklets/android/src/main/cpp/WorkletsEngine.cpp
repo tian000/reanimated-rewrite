@@ -1188,6 +1188,7 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     this.size = total;
     this.type = opts && opts.type ? String(opts.type).toLowerCase() : '';
   }
+  Blob.prototype.__getBytes = function() { return this._bytes; };
   Blob.prototype.arrayBuffer = function() {
     var copy = this._bytes.slice().buffer;
     return Promise.resolve(copy);
@@ -1540,6 +1541,10 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
           if (typeof g.Blob === 'function' && !(data instanceof g.Blob) && g.Blob.prototype) {
             try { Object.setPrototypeOf(data, g.Blob.prototype); } catch (_e2) {}
           }
+          if (typeof data.__getBytes !== 'function') {
+            var copyBytes = new Uint8Array(ab);
+            data.__getBytes = function() { return copyBytes; };
+          }
         }
         self._emit('message', { type: 'message', data: data });
       } else if (ev.kind === 3) {
@@ -1584,15 +1589,9 @@ void WorkletsEngine::installNetworkingGlobals(RuntimeContext& context) {
     var wasConnecting = this.readyState === 0;
     this._closedWithoutCode = code === undefined;
     this.readyState = 2;
-    g.__workletsWsClose(this._id, code !== undefined ? Number(code) : 1000, reason !== undefined ? String(reason) : '');
+    g.__workletsWsClose(this._id, code !== undefined ? Number(code) : 0, reason !== undefined ? String(reason) : '');
     if (wasConnecting) {
-      var self = this;
-      setTimeout(function() {
-        if (self.readyState === 3) return;
-        self._emit('error', { type: 'error', message: 'WebSocket closed before connection established' });
-        self.readyState = 3;
-        self._emit('close', { type: 'close', code: 1006, reason: '', wasClean: false });
-      }, 0);
+      // Rfc6455Conn.closeFromClient emits error + close(1006) immediately.
     }
   };
 
@@ -2360,10 +2359,6 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
         if (engine == nullptr) {
           throw jsi::JSError(rt, "the Worklets engine is gone");
         }
-        RuntimeContext* context = engine->contextOf(callerRuntimeId);
-        if (context == nullptr || context->runtime != &rt) {
-          throw jsi::JSError(rt, "the calling Worklet Runtime is gone");
-        }
         if (callerRuntimeId != ownerRuntimeId) {
           std::string rtLabel = "UI";
           if (callerRuntimeId != kUiRuntimeId) {
@@ -2380,6 +2375,10 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
               rt,
               "Tried to synchronously call a Remote Function. (`" + label +
                   "`, anonymous) on the " + rtLabel + " Runtime.");
+        }
+        RuntimeContext* context = engine->contextOf(callerRuntimeId);
+        if (context == nullptr || context->runtime != &rt) {
+          throw jsi::JSError(rt, "the calling Worklet Runtime is gone");
         }
         const std::shared_ptr<jsi::Object> fnObj = engine->remoteFunctions_.object(remoteId);
         if (fnObj == nullptr || !fnObj->isFunction(rt)) {
@@ -2719,9 +2718,9 @@ jsi::Value WorkletsEngine::materializeShareable(
       runtime, "getAsync",
       jsi::Function::createFromHostFunction(
           runtime, jsi::PropNameID::forAscii(runtime, "getAsync"), 0,
-          [readValue, isHost, callerKind = context.kind](
+          [readValue, isHost, callerKind = context.kind, bundleMode = bundleModeEnabled_](
               jsi::Runtime& rt, const jsi::Value&, const jsi::Value*, size_t) {
-            if (!isHost && callerKind != reanimated_core::sm::RuntimeKind::RN) {
+            if (!bundleMode && !isHost && callerKind != reanimated_core::sm::RuntimeKind::RN) {
               throw jsi::JSError(rt, "`Shareable.getAsync` can only be called on the RN Runtime");
             }
             return resolvedPromise(rt, readValue(rt));
