@@ -3461,14 +3461,27 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
             (fnName.empty() ? std::string() : " (" + fnName + ")") +
             " cannot be called from a Worklet Runtime.");
   }
-  // A plain function of the RN runtime: register it, then schedule the call.
+  // A plain function of the RN runtime: register it for this single call and
+  // immediately release the slot when the job completes so it never leaks (P4).
   const std::shared_ptr<NativeSerializable> minted =
       mintRemoteFunction(caller, function, std::string());
   if (minted == nullptr) {
     return false;
   }
-  return scheduleRnJob(RnJob{RnJobKind::CallRemote, minted, std::move(argsFrame),
-                             minted->remoteId(), nullptr, argumentsPayload, nullptr});
+  const uint32_t mSlot = minted->handleSlot();
+  const uint32_t mGen = minted->handleGeneration();
+  const uint32_t mRemoteId = minted->remoteId();
+  serializables_.retainRef(mSlot, mGen);
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  std::shared_ptr<NativeSerializable> scopedRelease(
+      minted.get(), [weak, minted, mSlot, mGen](NativeSerializable*) mutable {
+        minted.reset();
+        if (const std::shared_ptr<WorkletsEngine> eng = weak.lock()) {
+          eng->serializables_.releaseRef(mSlot, mGen);
+        }
+      });
+  return scheduleRnJob(RnJob{RnJobKind::CallRemote, std::move(scopedRelease), std::move(argsFrame),
+                             mRemoteId, nullptr, argumentsPayload, nullptr});
 }
 
 jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
