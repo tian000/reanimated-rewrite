@@ -66,12 +66,18 @@ let nextTaskId = 1;
 let running = false;
 let handle: { cancel: () => void } | null = null;
 let lastSetTimeout: unknown = null;
+let activeTickTimestamp: number | null = null;
 const tasks = new Map<number, TaskEntry>();
+
+export function getActiveTickTimestamp(): number | null {
+  return activeTickTimestamp;
+}
 
 function tick(timestamp: number): void {
   running = false;
   handle = null;
   const finished: number[] = [];
+  activeTickTimestamp = timestamp;
   setFrameBatching(true);
   try {
     for (const entry of Array.from(tasks.values())) {
@@ -95,6 +101,7 @@ function tick(timestamp: number): void {
       tasks.delete(id);
     }
   } finally {
+    activeTickTimestamp = null;
     setFrameBatching(false);
   }
   ensureLoop();

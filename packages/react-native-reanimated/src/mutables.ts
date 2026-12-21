@@ -10,7 +10,7 @@
 import type { AnimationObject, Mutable } from './commonTypes';
 import { isColor } from './colors';
 import { dispatchAnimationCallback } from './animations';
-import { addFrameTask, removeFrameTask } from './internal/frameLoop';
+import { addFrameTask, getActiveTickTimestamp, removeFrameTask } from './internal/frameLoop';
 import { isFrameBatchSettling, markFrameBatchSettling } from './mappers';
 import { IS_JEST, monotonicNow, tryRequire } from './internal/runtime';
 import { emitWrite, recordRead } from './internal/subscribers';
@@ -340,6 +340,12 @@ function startAnimation<Value>(mutable: Mutable<Value>, animation: AnimationObje
       undefined;
   mutable._animation = animation as AnimationObject<Value>;
   if (hasNativeUi) {
+    const activeTs = getActiveTickTimestamp();
+    if (activeTs !== null) {
+      animation.onStart(animation, mutable._value, activeTs, previous);
+      driveAnimation(mutable);
+      return;
+    }
     // Defer `onStart` to the first UI frame tick so it captures the UI
     // animation clock (including `mockAnimationTimer()` in ReJest).
     driveAnimation(mutable, { animation, previous });

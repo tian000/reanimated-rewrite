@@ -692,12 +692,21 @@ export function resolveSpringConfig(config: SpringConfig): ResolvedSpringConfig 
   if (config.duration !== undefined || config.dampingRatio !== undefined) {
     const duration = config.duration ?? DEFAULT_SPRING_DURATION;
     const dampingRatio = config.dampingRatio ?? 1;
-    const omega0 = TWO_PI / Math.max(1e-6, (duration * SPRING_DURATION_FACTOR) / 1000);
+    const zeta = Math.min(1, dampingRatio);
+    // Settling factor for critically damped energy ratio E(t)/E(0) = 6e-9:
+    // ((1 + u)^2 + u^2) * exp(-2u) = 6e-9 => u ≈ 12.36781.
+    const uEnergy = 12.367809965767101;
+    const durationScale = dampingRatio > 1 ? Math.pow(dampingRatio, 0.9461) : 1;
+    const effectiveSeconds = Math.max(
+      1e-6,
+      ((duration * SPRING_DURATION_FACTOR) / 1000) * durationScale
+    );
+    const omega0 = uEnergy / effectiveSeconds;
     const stiffness = mass * omega0 * omega0;
     return {
       mass,
       stiffness,
-      damping: 2 * dampingRatio * Math.sqrt(mass * stiffness),
+      damping: 2 * zeta * Math.sqrt(mass * stiffness),
       velocity,
       overshootClamping,
       energyThreshold,
@@ -781,7 +790,11 @@ const withSpringImpl = <T extends AnimatableValue>(
         const v0 = nextAnimation.velocity;
         let position: number;
         let velocity: number;
-        if (nextAnimation.zeta < 1) {
+        if (Math.abs(nextAnimation.zeta - 1) < 1e-6) {
+          const decay = Math.exp(-nextAnimation.omega0 * delta);
+          position = (x0 + (v0 + nextAnimation.omega0 * x0) * delta) * decay;
+          velocity = (v0 - nextAnimation.omega0 * (v0 + nextAnimation.omega0 * x0) * delta) * decay;
+        } else if (nextAnimation.zeta < 1) {
           const envelope = Math.exp(-nextAnimation.zeta * nextAnimation.omega0 * delta);
           const cos = Math.cos(nextAnimation.omega1 * delta);
           const sin = Math.sin(nextAnimation.omega1 * delta);
@@ -790,10 +803,6 @@ const withSpringImpl = <T extends AnimatableValue>(
           velocity =
             -nextAnimation.zeta * nextAnimation.omega0 * position +
             envelope * (-x0 * nextAnimation.omega1 * sin + c2 * nextAnimation.omega1 * cos);
-        } else if (nextAnimation.zeta === 1) {
-          const decay = Math.exp(-nextAnimation.omega0 * delta);
-          position = (x0 + (v0 + nextAnimation.omega0 * x0) * delta) * decay;
-          velocity = (v0 - nextAnimation.omega0 * (v0 + nextAnimation.omega0 * x0) * delta) * decay;
         } else {
           const root = nextAnimation.omega0 * Math.sqrt(nextAnimation.zeta * nextAnimation.zeta - 1);
           const envelope = Math.exp(-nextAnimation.zeta * nextAnimation.omega0 * delta);
