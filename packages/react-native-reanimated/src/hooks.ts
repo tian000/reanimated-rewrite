@@ -18,10 +18,12 @@ import type {
 } from './commonTypes';
 import { IOSReferenceFrame, InterfaceOrientation, KeyboardState } from './commonTypes';
 import {
-  ensureUiAnimSpecSerializables,
   hasStyleAnimations,
   hydrateUiAnimSpec,
   isUiAnimSpec,
+  uiWithDelay,
+  uiWithTiming,
+  withDelay,
   withStyleAnimation,
   withTiming,
 } from './animations';
@@ -313,9 +315,19 @@ function createStyleUpdater<Style extends StyleProps>(
       if (closureValues.some((v) => v === withTiming)) {
         const worklets = getNativeWorkletsBridge();
         if (worklets !== null && typeof worklets.runOnUISync === 'function') {
-          ensureUiAnimSpecSerializables(worklets.registerCustomSerializable);
           try {
-            const uiResult = worklets.runOnUISync(updater as unknown as () => unknown);
+            const patchedClosure: Record<string, unknown> = { ...(closure ?? {}) };
+            for (const ck of Object.keys(patchedClosure)) {
+              if (patchedClosure[ck] === withTiming) {
+                patchedClosure[ck] = uiWithTiming;
+              } else if (patchedClosure[ck] === withDelay) {
+                patchedClosure[ck] = uiWithDelay;
+              }
+            }
+            const uiUpdater = Object.assign(() => undefined, updater, {
+              __closure: patchedClosure,
+            });
+            const uiResult = worklets.runOnUISync(uiUpdater as unknown as () => unknown);
             if (uiResult !== null && typeof uiResult === 'object') {
               const raw = uiResult as Record<string, unknown>;
               const hydrated: Record<string, unknown> = {};

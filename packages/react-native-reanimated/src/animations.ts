@@ -61,74 +61,48 @@ function invokeUiAnimCallback(cbId: number, finished: boolean, current: Animatab
   }
 }
 
-let uiAnimSpecRegistered = false;
-
-export function ensureUiAnimSpecSerializables(
-  registerCustomSerializable?: (config: {
-    name?: string;
-    determine: (value: object) => boolean;
-    pack: (value: object) => unknown;
-    unpack: (packed: unknown) => object;
-  }) => void
-): void {
-  if (uiAnimSpecRegistered || IS_JEST || typeof registerCustomSerializable !== 'function') {
-    return;
+export function uiWithTiming(
+  toValue: AnimatableValue,
+  userConfig?: TimingConfig,
+  callback?: AnimationCallback
+): UiAnimSpec {
+  'worklet';
+  const g = globalThis as unknown as {
+    __reanimatedUiCbs?: Record<number, AnimationCallback>;
+    __reanimatedNextUiCbId?: number;
+  };
+  let cbId = -1;
+  if (typeof callback === 'function') {
+    if (g.__reanimatedUiCbs === undefined) {
+      g.__reanimatedUiCbs = {};
+    }
+    cbId = (g.__reanimatedNextUiCbId ?? 0) + 1;
+    g.__reanimatedNextUiCbId = cbId;
+    g.__reanimatedUiCbs[cbId] = callback;
   }
-  uiAnimSpecRegistered = true;
-  registerCustomSerializable({
-    name: 'reanimated.withTiming',
-    determine: (value: object): boolean => value === withTiming,
-    pack: (): number => 0,
-    unpack: (): object => {
-      'worklet';
-      return (
-        toValue: AnimatableValue,
-        userConfig?: TimingConfig,
-        callback?: AnimationCallback
-      ): UiAnimSpec => {
-        const g = globalThis as unknown as {
-          __reanimatedUiCbs?: Record<number, AnimationCallback>;
-          __reanimatedNextUiCbId?: number;
-        };
-        let cbId = -1;
-        if (typeof callback === 'function') {
-          if (g.__reanimatedUiCbs === undefined) {
-            g.__reanimatedUiCbs = {};
-          }
-          cbId = (g.__reanimatedNextUiCbId ?? 0) + 1;
-          g.__reanimatedNextUiCbId = cbId;
-          g.__reanimatedUiCbs[cbId] = callback;
-        }
-        return {
-          __reanimatedUiAnimSpec: true,
-          kind: 'timing',
-          toValue,
-          duration: userConfig?.duration,
-          reduceMotion: userConfig?.reduceMotion,
-          cbId,
-        };
-      };
-    },
-  });
-  registerCustomSerializable({
-    name: 'reanimated.withDelay',
-    determine: (value: object): boolean => value === withDelay,
-    pack: (): number => 0,
-    unpack: (): object => {
-      'worklet';
-      return (
-        delayMs: number,
-        delayedAnimation: unknown,
-        reduceMotion?: ReduceMotion
-      ): UiAnimSpec => ({
-        __reanimatedUiAnimSpec: true,
-        kind: 'delay',
-        delayMs,
-        delayedAnimation,
-        reduceMotion,
-      });
-    },
-  });
+  return {
+    __reanimatedUiAnimSpec: true,
+    kind: 'timing',
+    toValue,
+    duration: userConfig?.duration,
+    reduceMotion: userConfig?.reduceMotion,
+    cbId,
+  };
+}
+
+export function uiWithDelay(
+  delayMs: number,
+  delayedAnimation: unknown,
+  reduceMotion?: ReduceMotion
+): UiAnimSpec {
+  'worklet';
+  return {
+    __reanimatedUiAnimSpec: true,
+    kind: 'delay',
+    delayMs,
+    delayedAnimation,
+    reduceMotion,
+  };
 }
 
 export function hydrateUiAnimSpec(
