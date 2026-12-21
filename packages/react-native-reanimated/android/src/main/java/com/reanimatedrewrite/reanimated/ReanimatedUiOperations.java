@@ -385,6 +385,42 @@ public final class ReanimatedUiOperations {
         if (!latch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
           return null;
         }
+        // If Fabric has not committed the newly mounted view on the main thread
+        // yet, retry once after one Choreographer frame (24ms).
+        if (result[0] == null && "backgroundColor".equals(propName)) {
+          Thread.sleep(24);
+          final java.util.concurrent.CountDownLatch retryLatch =
+              new java.util.concurrent.CountDownLatch(1);
+          context.runOnUiQueueThread(
+              () -> {
+                try {
+                  android.view.View view = uiManager.resolveView(viewTag);
+                  if (view != null) {
+                    Integer bgColor =
+                        com.facebook.react.uimanager.BackgroundStyleApplicator.getBackgroundColor(
+                            view);
+                    if (bgColor == null) {
+                      android.graphics.drawable.Drawable bg = view.getBackground();
+                      if (bg instanceof android.graphics.drawable.ColorDrawable) {
+                        bgColor = ((android.graphics.drawable.ColorDrawable) bg).getColor();
+                      }
+                    }
+                    if (bgColor != null) {
+                      int c = bgColor;
+                      int a = (c >>> 24) & 0xFF;
+                      int r = (c >>> 16) & 0xFF;
+                      int g = (c >>> 8) & 0xFF;
+                      int b = c & 0xFF;
+                      result[0] = String.format("#%02x%02x%02x%02x", r, g, b, a);
+                    }
+                  }
+                } catch (RuntimeException ignored) {
+                } finally {
+                  retryLatch.countDown();
+                }
+              });
+          retryLatch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
       }
       return result[0];
     } catch (InterruptedException interrupted) {
