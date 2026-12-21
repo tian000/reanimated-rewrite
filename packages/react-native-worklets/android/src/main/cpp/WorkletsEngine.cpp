@@ -741,8 +741,8 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
     }
     const uint32_t effectiveDelayMs =
         (runtimeId == kUiRuntimeId && delayMs == 0)
-            ? (inUiFrame ? 20u
-                         : (frameNotifyArmed->load(std::memory_order_acquire) ? 17u : 0u))
+            ? (inUiFrame ? 28u
+                         : (frameNotifyArmed->load(std::memory_order_acquire) ? 22u : 0u))
             : delayMs;
     const uint32_t delayUs = effectiveDelayMs * 1000u;
     {
