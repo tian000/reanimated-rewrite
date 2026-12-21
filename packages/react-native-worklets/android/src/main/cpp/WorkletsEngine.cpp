@@ -1897,7 +1897,8 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintRemoteFunction(
       return;
     }
     if (ownerRuntimeId == kRnRuntimeId) {
-      (void)eng->scheduleRnJob(RnJob{RnJobKind::ReleaseRemote, nullptr, nullptr, remoteId, nullptr});
+      (void)eng->scheduleRnJob(
+          RnJob{RnJobKind::ReleaseRemote, nullptr, nullptr, remoteId, nullptr, nullptr});
     } else {
       (void)eng->postToRuntime(ownerRuntimeId, [weak, remoteId](jsi::Runtime&) {
         if (const std::shared_ptr<WorkletsEngine> live = weak.lock()) {
@@ -3496,8 +3497,8 @@ jsi::Value WorkletsEngine::runOnRnSync(RuntimeContext& caller,
                        "runOnRNSync: refusing a wait that would deadlock the UI and JS threads");
   }
   auto waiter = std::make_shared<SyncWaiter>();
-  const bool scheduled =
-      scheduleRnJob(RnJob{jobKind, workletCallee, argsFrame, remoteId, waiter});
+  const bool scheduled = scheduleRnJob(
+      RnJob{jobKind, workletCallee, argsFrame, remoteId, waiter, argumentsPayload});
   if (!scheduled) {
     endWaitForRn();
     throw jsi::JSError(callerRuntime, "runOnRNSync: the JS queue refused the call");
@@ -3589,7 +3590,7 @@ void WorkletsEngine::dispatchRemoteCall(
   }
   if (ownerRuntimeId == kRnRuntimeId) {
     (void)scheduleRnJob(RnJob{RnJobKind::CallRemote, std::move(keepAlive),
-                              std::move(argumentsFrame), remoteId, nullptr});
+                              std::move(argumentsFrame), remoteId, nullptr, nullptr});
     return;
   }
   const std::shared_ptr<WorkletsEngine> self = shared_from_this();
