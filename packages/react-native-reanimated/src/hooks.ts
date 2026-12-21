@@ -208,6 +208,7 @@ function createStyleUpdater<Style extends StyleProps>(
       lastPublished = { ...nextRecord };
     }
     let notifiedUi = false;
+    let settlingUiPromise: Promise<unknown> | null = null;
     const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
     if (!IS_JEST && notifyUi && (isAnimating || changedSinceLastPublish) && nextKeys.size > 0) {
       const worklets = getNativeWorkletsBridge();
@@ -233,7 +234,11 @@ function createStyleUpdater<Style extends StyleProps>(
           }
         }
         if (tags.length > 0) {
-          worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
+          if (syncReact && typeof worklets.runOnUIAsync === 'function') {
+            settlingUiPromise = worklets.runOnUIAsync(uiNotifyUpdateProps, tags, nextRecord);
+          } else {
+            worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
+          }
           notifiedUi = true;
         }
       }
@@ -258,9 +263,24 @@ function createStyleUpdater<Style extends StyleProps>(
         }
       }
     }
-    if (!allDirectNativeProps || syncReact) {
+    if (!allDirectNativeProps) {
       for (const subscriber of Array.from(state.subscribers)) {
         subscriber();
+      }
+    } else if (syncReact) {
+      if (settlingUiPromise !== null) {
+        settlingUiPromise.then(
+          () => {
+            for (const subscriber of Array.from(state.subscribers)) {
+              subscriber();
+            }
+          },
+          () => {}
+        );
+      } else {
+        for (const subscriber of Array.from(state.subscribers)) {
+          subscriber();
+        }
       }
     }
   };
@@ -652,6 +672,10 @@ interface WorkletsBridgeApi {
     unpack: (value: unknown) => object;
   }) => void;
   scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+  runOnUIAsync?: <Args extends unknown[], R = unknown>(
+    fn: (...args: Args) => R,
+    ...args: Args
+  ) => Promise<R>;
   runOnUISync?: <Args extends unknown[], R = unknown>(
     fn: (...args: Args) => R,
     ...args: Args
