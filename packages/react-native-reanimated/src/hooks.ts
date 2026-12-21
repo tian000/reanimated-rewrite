@@ -491,7 +491,11 @@ export function useAnimatedStyle<Style extends StyleProps>(
       Object.values(closure).some(
         (v) => v !== null && typeof v === 'object' && '_isReanimatedSharedValue' in (v as object)
       );
-    if (!hasSharedValueDep) {
+    const hasTiming =
+      typeof closure === 'object' &&
+      closure !== null &&
+      Object.values(closure).some((v) => v === withTiming);
+    if (!hasSharedValueDep || hasTiming) {
       return undefined;
     }
     worklets.scheduleOnUI(
