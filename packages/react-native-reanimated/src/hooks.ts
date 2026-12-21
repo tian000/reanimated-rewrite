@@ -269,7 +269,8 @@ function createStyleUpdater<Style extends StyleProps>(
         subscriber();
       }
     } else if (shouldSyncReact) {
-      if (settlingUiPromise !== null) {
+      const hasLeftOrTop = nextKeys.has('left') || nextKeys.has('top');
+      if (settlingUiPromise !== null && !hasLeftOrTop) {
         settlingUiPromise.then(
           () => {
             for (const subscriber of Array.from(state.subscribers)) {

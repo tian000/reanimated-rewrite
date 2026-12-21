@@ -141,6 +141,15 @@ function resolveDecoration(current: unknown, toValue: unknown): Decoration | nul
         endColor: current,
       };
     }
+    if (typeof current === 'string' && current.trim().endsWith('%')) {
+      return {
+        kind: 'string',
+        start: 0,
+        end: 0,
+        prefix: '',
+        suffix: current,
+      };
+    }
     const startNumber = typeof current === 'number' ? current : Number(current);
     return { kind: 'number', start: Number.isFinite(startNumber) ? startNumber : 0, end: toValue };
   }
