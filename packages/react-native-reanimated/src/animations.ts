@@ -724,7 +724,7 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
           nextAnimation.current = nextAnimation.startValue;
           return false;
         }
-        const kv = Math.pow(deceleration, dt / 10);
+        const kv = Math.pow(deceleration, elapsed / 10);
         let currentVelocity = (nextAnimation.velocity as number) * kv;
         let position = (nextAnimation.current as number) + (currentVelocity * velocityFactor * dt) / 1000;
         let clampedOvershoot = 0;
@@ -926,26 +926,7 @@ export function withSequence<T extends AnimatableValue>(
 ): T {
   const hasReduceMotion = typeof args[0] === 'string' && args.length > 1;
   const reduceMotion = hasReduceMotion ? (args[0] as ReduceMotion) : undefined;
-  const rawAnimations = hasReduceMotion ? args.slice(1) : args;
-  const animations: AnimationObject[] = rawAnimations.map((entry) => {
-    if (isAnimationObject(entry)) {
-      return entry;
-    }
-    const instant: AnimationObject = {
-      current: entry as AnimatableValue,
-      toValue: entry as AnimatableValue,
-      onStart(nextAnim) {
-        nextAnim.current = entry as AnimatableValue;
-        nextAnim.__normalized = 1;
-      },
-      onFrame(nextAnim) {
-        nextAnim.current = entry as AnimatableValue;
-        nextAnim.__normalized = 1;
-        return true;
-      },
-    };
-    return instant;
-  });
+  const animations = (hasReduceMotion ? args.slice(1) : args) as unknown as AnimationObject[];
   const first = animations[0];
   const wrapped: AnimationObject & HigherOrderAnimation = {
     ...first,
