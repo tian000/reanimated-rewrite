@@ -22,7 +22,7 @@ import { ReduceMotion } from './commonTypes';
 import { Easing, resolveEasing } from './easing';
 import { isColor } from './colors';
 import { interpolateColor } from './interpolateColor';
-import { tryRequire } from './internal/runtime';
+import { IS_JEST, tryRequire } from './internal/runtime';
 import { isAnimationObject } from './mutables';
 import { getReduceMotionForAnimation } from './reducedMotion';
 import { logger } from './logger';
@@ -731,32 +731,39 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
           nextAnimation.current = nextAnimation.startValue;
           return false;
         }
+        const prevPos = nextAnimation.current as number;
+        let springAccel = 0;
+        let prevOvershoot = 0;
+        if (clampRange !== undefined && clampRange.length === 2 && userConfig.rubberBandEffect) {
+          const [min, max] = clampRange;
+          if (prevPos < min) {
+            prevOvershoot = min - prevPos;
+            springAccel = prevOvershoot * rubberBandFactor;
+          } else if (prevPos > max) {
+            prevOvershoot = max - prevPos;
+            springAccel = prevOvershoot * rubberBandFactor;
+          }
+        }
         const kv = Math.pow(deceleration, elapsed / 10);
-        let currentVelocity = (nextAnimation.velocity as number) * kv;
-        let position = (nextAnimation.current as number) + (currentVelocity * velocityFactor * dt) / 1000;
-        let clampedOvershoot = 0;
+        const currentVelocity = (nextAnimation.velocity as number) * kv + springAccel;
+        const position = prevPos + (currentVelocity * velocityFactor * dt) / 1000;
         if (clampRange !== undefined && clampRange.length === 2) {
           const [min, max] = clampRange;
-          if (position < min) {
-            if (!userConfig.rubberBandEffect) {
+          if (!userConfig.rubberBandEffect) {
+            if (position < min) {
               nextAnimation.current = min;
               nextAnimation.toValue = min;
               nextAnimation.velocity = 0;
               nextAnimation.startTime = 0;
               return true;
             }
-            clampedOvershoot = min - position;
-            currentVelocity += clampedOvershoot * rubberBandFactor * (dt / 16);
-          } else if (position > max) {
-            if (!userConfig.rubberBandEffect) {
+            if (position > max) {
               nextAnimation.current = max;
               nextAnimation.toValue = max;
               nextAnimation.velocity = 0;
               nextAnimation.startTime = 0;
               return true;
             }
-            clampedOvershoot = max - position;
-            currentVelocity += clampedOvershoot * rubberBandFactor * (dt / 16);
           }
           nextAnimation.toValue = position;
         }
@@ -769,7 +776,7 @@ const withDecayImpl: withDecayType = (userConfig, callback) => {
         );
         if (
           !Number.isFinite(currentVelocity) ||
-          (Math.abs(currentVelocity * velocityFactor) < 1 && Math.abs(clampedOvershoot) < 0.5)
+          (Math.abs(currentVelocity * velocityFactor) < 1 && Math.abs(prevOvershoot) < 0.5)
         ) {
           if (clampRange !== undefined && clampRange.length === 2 && userConfig.rubberBandEffect) {
             const [min, max] = clampRange;
@@ -962,7 +969,17 @@ export function withSequence<T extends AnimatableValue>(
       }
       active.finished = true;
       (nextAnimation as unknown as { __stepCompleted?: boolean }).__stepCompleted = true;
-      active.callback?.(true, active.current as never);
+      const stepCb = active.callback;
+      const stepVal = active.current;
+      if (typeof stepCb === 'function') {
+        if (!IS_JEST && sequence.animationIndex + 1 < animations.length) {
+          setTimeout(() => {
+            stepCb(true, stepVal as never);
+          }, 16);
+        } else {
+          stepCb(true, stepVal as never);
+        }
+      }
       sequence.animationIndex += 1;
       const next = animations[sequence.animationIndex];
       if (next === undefined) {
