@@ -729,27 +729,39 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
     if (slot == nullptr) {
       return jsi::Value::undefined();
     }
-    if (name == "synchronizableGetDirty") {
-      const std::shared_ptr<const reanimated_core::Frame> frame = slot->takeDirty();
-      if (frame == nullptr) {
+    const auto decodeStored = [&](const SynchronizableValue& stored) -> jsi::Value {
+      switch (stored.kind) {
+        case SynchronizableScalarKind::Number:
+          return jsi::Value(stored.numberValue);
+        case SynchronizableScalarKind::Bool:
+          return jsi::Value(stored.boolValue);
+        case SynchronizableScalarKind::Frame:
+          break;
+      }
+      if (stored.frame == nullptr) {
         return jsi::Value::undefined();
       }
       bool decoded = false;
-      jsi::Value value = engine->decodePayloadFor(context, *frame, decoded);
+      jsi::Value value = engine->decodePayloadFor(context, *stored.frame, decoded);
       return decoded ? std::move(value) : jsi::Value::undefined();
+    };
+    if (name == "synchronizableGetDirty") {
+      return decodeStored(slot->takeDirty());
     }
     if (name == "synchronizableGetBlocking") {
-      const std::shared_ptr<const reanimated_core::Frame> frame = slot->read();
-      if (frame == nullptr) {
-        return jsi::Value::undefined();
-      }
-      bool decoded = false;
-      jsi::Value value = engine->decodePayloadFor(context, *frame, decoded);
-      return decoded ? std::move(value) : jsi::Value::undefined();
+      return decodeStored(slot->read());
     }
     if (name == "synchronizableSetBlocking" || name == "synchronizableSetDirty") {
-      const std::shared_ptr<NativeSerializable> encoded =
-          engine->encodeValue(context, argAt(runtime, args, count, 1));
+      const jsi::Value next = argAt(runtime, args, count, 1);
+      if (next.isNumber()) {
+        slot->writeNumber(next.asNumber());
+        return jsi::Value::undefined();
+      }
+      if (next.isBool()) {
+        slot->writeBool(next.getBool());
+        return jsi::Value::undefined();
+      }
+      const std::shared_ptr<NativeSerializable> encoded = engine->encodeValue(context, next);
       if (encoded != nullptr && encoded->payload() != nullptr) {
         slot->write(encoded->payload());
       }
