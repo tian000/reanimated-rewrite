@@ -330,6 +330,10 @@ void UiRuntimeHost::drain(bool frameDue) {
     steps += 1;
     executedJobs_.fetch_add(1, std::memory_order_acq_rel);
   }
+  if (steps == 0 && runLoop_.queuedJobs() > 0) {
+    android::logWarn("UiRuntimeHost::drain: queuedJobs=%u but runOneJob returned false (paused=%d)",
+                     runLoop_.queuedJobs(), paused ? 1 : 0);
+  }
   if (steps >= kMaxDrainSteps) {
     // The bounded drain ran out: re-post so the remaining jobs are not stranded.
     wakeMainLooper();

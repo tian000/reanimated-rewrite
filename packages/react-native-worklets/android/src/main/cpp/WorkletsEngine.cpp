@@ -2006,12 +2006,14 @@ bool WorkletsEngine::scheduleOnRNDirect(RuntimeContext& caller,
                                         size_t count) {
   jsi::Runtime& runtime = *caller.runtime;
   if (!callee.isObject()) {
+    android::logWarn("scheduleOnRNDirect: callee is not an object");
     return false;
   }
   const jsi::Object obj = callee.getObject(runtime);
   const jsi::Value idVal = obj.getProperty(runtime, "__remoteFunctionId");
   const jsi::Value rtVal = obj.getProperty(runtime, "__remoteRuntimeId");
   if (!idVal.isNumber() || !rtVal.isNumber()) {
+    android::logWarn("scheduleOnRNDirect: missing __remoteFunctionId or __remoteRuntimeId");
     return false;
   }
   const uint32_t remoteId = static_cast<uint32_t>(idVal.getNumber());
@@ -3099,6 +3101,8 @@ bool WorkletsEngine::scheduleOnUI(RuntimeContext& caller,
   const std::shared_ptr<NativeSerializable> worklets = resolveReference(caller, workletsArray);
   const std::shared_ptr<NativeSerializable> arguments = resolveReference(caller, argumentsArray);
   if (worklets == nullptr || worklets->payload() == nullptr) {
+    android::logWarn("scheduleOnUI: worklets is null or has no payload (argsNull=%d)",
+                     arguments == nullptr ? 1 : 0);
     refusals_.fetch_add(1, std::memory_order_acq_rel);
     return false;
   }
@@ -3115,6 +3119,7 @@ bool WorkletsEngine::scheduleOnUI(RuntimeContext& caller,
     bool decoded = true;
     jsi::Value workletArray = self->codec_.decode(*context, *worklets->payload(), decoded);
     if (!decoded || !workletArray.isObject()) {
+      android::logWarn("scheduleOnUI: failed to decode workletArray (decoded=%d)", decoded ? 1 : 0);
       self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
       return;
     }
@@ -3125,6 +3130,7 @@ bool WorkletsEngine::scheduleOnUI(RuntimeContext& caller,
     }
     jsi::Value first = array.getValueAtIndex(rt, 0);
     if (!first.isObject() || !first.getObject(rt).isFunction(rt)) {
+      android::logWarn("scheduleOnUI: workletArray[0] is not a function");
       self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
       return;
     }
@@ -3133,6 +3139,7 @@ bool WorkletsEngine::scheduleOnUI(RuntimeContext& caller,
         arguments != nullptr ? arguments->payload() : nullptr;
     jsi::Value decodedArgs = self->decodeArguments(*context, argsFrame, argumentsDecoded);
     if (!argumentsDecoded) {
+      android::logWarn("scheduleOnUI: failed to decode arguments");
       self->failedJobs_.fetch_add(1, std::memory_order_acq_rel);
       return;
     }
@@ -3226,25 +3233,21 @@ bool WorkletsEngine::scheduleRnJob(RnJob job) {
   {
     std::lock_guard<std::mutex> guard(rnQueueMu_);
     if (rnQueue_.size() >= kMaxJsQueueJobs) {
+      android::logWarn("scheduleRnJob: rnQueue overflow (%zu >= %u)", rnQueue_.size(),
+                       kMaxJsQueueJobs);
       refusals_.fetch_add(1, std::memory_order_acq_rel);
       return false;
     }
     rnQueue_.push_back(std::move(job));
   }
-  // One wake per batch: a second post while a drain is already scheduled would
-  // only make the JS thread run the queue twice.
-  if (!rnDrainScheduled_.exchange(true, std::memory_order_acq_rel)) {
-    if (!android::JavaBridge::shared().postToJsQueue(0)) {
-      rnDrainScheduled_.store(false, std::memory_order_release);
-      android::logWarn("could not post the JS-queue wake");
-      return false;
-    }
+  if (!android::JavaBridge::shared().postToJsQueue(0)) {
+    android::logWarn("could not post the JS-queue wake");
+    return false;
   }
   return true;
 }
 
 void WorkletsEngine::drainJsQueue() {
-  rnDrainScheduled_.store(false, std::memory_order_release);
   if (!rn_.valid()) {
     return;
   }
@@ -3270,9 +3273,7 @@ void WorkletsEngine::drainJsQueue() {
       return;
     }
   }
-  if (!rnDrainScheduled_.exchange(true, std::memory_order_acq_rel)) {
-    (void)android::JavaBridge::shared().postToJsQueue(0);
-  }
+  (void)android::JavaBridge::shared().postToJsQueue(0);
 }
 
 bool WorkletsEngine::drainMainQueue() {
