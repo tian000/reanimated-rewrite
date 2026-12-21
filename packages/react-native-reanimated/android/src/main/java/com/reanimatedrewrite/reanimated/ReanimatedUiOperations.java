@@ -431,6 +431,99 @@ public final class ReanimatedUiOperations {
     }
   }
 
+  private static boolean isColorProp(String key) {
+    return "backgroundColor".equals(key)
+        || "color".equals(key)
+        || "borderColor".equals(key)
+        || "tintColor".equals(key)
+        || "shadowColor".equals(key);
+  }
+
+  @Nullable
+  private static Integer parseCssColor(String raw) {
+    if (raw == null) {
+      return null;
+    }
+    String s = raw.trim().toLowerCase(java.util.Locale.ROOT);
+    if (s.isEmpty()) {
+      return null;
+    }
+    if ("coral".equals(s)) {
+      return 0xFFFF7F50;
+    }
+    if ("cornflowerblue".equals(s)) {
+      return 0xFF6495ED;
+    }
+    if ("orange".equals(s)) {
+      return 0xFFFFA500;
+    }
+    if ("peru".equals(s)) {
+      return 0xFFCD853F;
+    }
+    if ("royalblue".equals(s)) {
+      return 0xFF4169E1;
+    }
+    if ("midnightblue".equals(s)) {
+      return 0xFF191970;
+    }
+    if (s.startsWith("#")) {
+      String hex = s.substring(1);
+      try {
+        if (hex.length() == 3) {
+          int r = Integer.parseInt(hex.substring(0, 1), 16) * 17;
+          int g = Integer.parseInt(hex.substring(1, 2), 16) * 17;
+          int b = Integer.parseInt(hex.substring(2, 3), 16) * 17;
+          return (0xFF << 24) | (r << 16) | (g << 8) | b;
+        }
+        if (hex.length() == 4) {
+          int r = Integer.parseInt(hex.substring(0, 1), 16) * 17;
+          int g = Integer.parseInt(hex.substring(1, 2), 16) * 17;
+          int b = Integer.parseInt(hex.substring(2, 3), 16) * 17;
+          int a = Integer.parseInt(hex.substring(3, 4), 16) * 17;
+          return (a << 24) | (r << 16) | (g << 8) | b;
+        }
+        if (hex.length() == 6) {
+          int rgb = Integer.parseInt(hex, 16);
+          return (0xFF << 24) | rgb;
+        }
+        if (hex.length() == 8) {
+          int r = Integer.parseInt(hex.substring(0, 2), 16);
+          int g = Integer.parseInt(hex.substring(2, 4), 16);
+          int b = Integer.parseInt(hex.substring(4, 6), 16);
+          int a = Integer.parseInt(hex.substring(6, 8), 16);
+          return (a << 24) | (r << 16) | (g << 8) | b;
+        }
+      } catch (NumberFormatException ignored) {
+        return null;
+      }
+    }
+    if (s.startsWith("rgb(") || s.startsWith("rgba(")) {
+      int open = s.indexOf('(');
+      int close = s.lastIndexOf(')');
+      if (open > 0 && close > open) {
+        String[] parts = s.substring(open + 1, close).split(",");
+        if (parts.length == 3 || parts.length == 4) {
+          try {
+            int r = Math.max(0, Math.min(255, (int) Math.round(Double.parseDouble(parts[0].trim()))));
+            int g = Math.max(0, Math.min(255, (int) Math.round(Double.parseDouble(parts[1].trim()))));
+            int b = Math.max(0, Math.min(255, (int) Math.round(Double.parseDouble(parts[2].trim()))));
+            int a = parts.length == 4
+                ? Math.max(0, Math.min(255, (int) Math.round(Double.parseDouble(parts[3].trim()) * 255.0)))
+                : 255;
+            return (a << 24) | (r << 16) | (g << 8) | b;
+          } catch (NumberFormatException ignored) {
+            return null;
+          }
+        }
+      }
+    }
+    try {
+      return android.graphics.Color.parseColor(s);
+    } catch (IllegalArgumentException ignored) {
+      return null;
+    }
+  }
+
   private static WritableMap toMap(JSONObject json) throws JSONException {
     WritableMap map = Arguments.createMap();
     Iterator<String> keys = json.keys();
@@ -444,6 +537,13 @@ public final class ReanimatedUiOperations {
       } else if (value instanceof Boolean) {
         map.putBoolean(key, (Boolean) value);
       } else if (value instanceof String) {
+        if (isColorProp(key)) {
+          Integer argb = parseCssColor((String) value);
+          if (argb != null) {
+            map.putInt(key, argb);
+            continue;
+          }
+        }
         map.putString(key, (String) value);
       } else if (value instanceof JSONArray) {
         WritableArray nested = Arguments.createArray();
