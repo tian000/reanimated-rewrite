@@ -1830,7 +1830,7 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForFunction(
     const jsi::Value rSlot = function.getProperty(runtime, "__reanimatedRemoteSlot");
     const jsi::Value rGen = function.getProperty(runtime, "__reanimatedRemoteGen");
     if (rSlot.isNumber() && rGen.isNumber()) {
-      std::shared_ptr<NativeSerializable> original = serializables_.get(
+      std::shared_ptr<NativeSerializable> original = serializables_.find(
           static_cast<uint32_t>(rSlot.getNumber()), static_cast<uint32_t>(rGen.getNumber()));
       if (original != nullptr) {
         return original;
@@ -3389,8 +3389,8 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
     const jsi::Value rSlot = function.getProperty(runtime, "__reanimatedRemoteSlot");
     const jsi::Value rGen = function.getProperty(runtime, "__reanimatedRemoteGen");
     if (rSlot.isNumber() && rGen.isNumber()) {
-      keepAlive = serializables_.get(static_cast<uint32_t>(rSlot.getNumber()),
-                                     static_cast<uint32_t>(rGen.getNumber()));
+      keepAlive = serializables_.find(static_cast<uint32_t>(rSlot.getNumber()),
+                                      static_cast<uint32_t>(rGen.getNumber()));
     }
     return scheduleRnJob(RnJob{RnJobKind::CallRemote, std::move(keepAlive), std::move(argsFrame),
                                remoteId, nullptr});
