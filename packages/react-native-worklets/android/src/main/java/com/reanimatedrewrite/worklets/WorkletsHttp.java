@@ -141,12 +141,12 @@ public final class WorkletsHttp {
       }
       byte[] mask = new byte[4];
       WS_RANDOM.nextBytes(mask);
-      frame.write(mask);
+      frame.write(mask, 0, 4);
       byte[] masked = new byte[len];
       for (int i = 0; i < len; i++) {
         masked[i] = (byte) (data[i] ^ mask[i & 3]);
       }
-      frame.write(masked);
+      frame.write(masked, 0, len);
       return writeQueue.offer(frame.toByteArray());
     }
 
