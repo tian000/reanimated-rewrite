@@ -2340,6 +2340,12 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
     std::weak_ptr<WorkletsEngine> engine;
     uint32_t slot{0};
     uint32_t generation{0};
+    RemotePin(std::weak_ptr<WorkletsEngine> e, uint32_t s, uint32_t g) noexcept
+        : engine(std::move(e)), slot(s), generation(g) {}
+    RemotePin(const RemotePin&) = delete;
+    RemotePin& operator=(const RemotePin&) = delete;
+    RemotePin(RemotePin&&) = delete;
+    RemotePin& operator=(RemotePin&&) = delete;
     ~RemotePin() {
       if (generation != 0) {
         if (const std::shared_ptr<WorkletsEngine> eng = engine.lock()) {
@@ -2351,7 +2357,7 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
   if (generation != 0) {
     serializables_.retainRef(slot, generation);
   }
-  auto pin = std::make_shared<RemotePin>(RemotePin{weak, slot, generation});
+  auto pin = std::make_shared<RemotePin>(weak, slot, generation);
   jsi::Function function = jsi::Function::createFromHostFunction(
       runtime, jsi::PropNameID::forUtf8(runtime, name.empty() ? std::string("remoteFunction") : name), 0,
       [weak, remoteId, ownerRuntimeId, callerRuntimeId, name, pin](
