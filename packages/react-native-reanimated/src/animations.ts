@@ -63,27 +63,23 @@ function invokeUiAnimCallback(cbId: number, finished: boolean, current: Animatab
 
 let uiAnimSpecRegistered = false;
 
-export function ensureUiAnimSpecSerializables(): void {
-  if (uiAnimSpecRegistered || IS_JEST) {
-    return;
-  }
-  const worklets = tryRequire<{
-    registerCustomSerializable?: (config: {
-      name: string;
-      determine: (value: unknown) => boolean;
-      pack: (value: unknown) => unknown;
-      unpack: (packed: unknown) => unknown;
-    }) => void;
-  }>('react-native-worklets');
-  if (worklets === null || typeof worklets.registerCustomSerializable !== 'function') {
+export function ensureUiAnimSpecSerializables(
+  registerCustomSerializable?: (config: {
+    name?: string;
+    determine: (value: object) => boolean;
+    pack: (value: object) => unknown;
+    unpack: (packed: unknown) => object;
+  }) => void
+): void {
+  if (uiAnimSpecRegistered || IS_JEST || typeof registerCustomSerializable !== 'function') {
     return;
   }
   uiAnimSpecRegistered = true;
-  worklets.registerCustomSerializable({
+  registerCustomSerializable({
     name: 'reanimated.withTiming',
-    determine: (value: unknown): boolean => value === withTiming,
+    determine: (value: object): boolean => value === withTiming,
     pack: (): number => 0,
-    unpack: (): unknown => {
+    unpack: (): object => {
       'worklet';
       return (
         toValue: AnimatableValue,
@@ -114,11 +110,11 @@ export function ensureUiAnimSpecSerializables(): void {
       };
     },
   });
-  worklets.registerCustomSerializable({
+  registerCustomSerializable({
     name: 'reanimated.withDelay',
-    determine: (value: unknown): boolean => value === withDelay,
+    determine: (value: object): boolean => value === withDelay,
     pack: (): number => 0,
-    unpack: (): unknown => {
+    unpack: (): object => {
       'worklet';
       return (
         delayMs: number,
@@ -135,28 +131,26 @@ export function ensureUiAnimSpecSerializables(): void {
   });
 }
 
-export function hydrateUiAnimSpec(spec: UiAnimSpec): AnimatableValue {
+export function hydrateUiAnimSpec(
+  spec: UiAnimSpec,
+  scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void
+): AnimatableValue {
   if (spec.kind === 'delay') {
     const inner = isUiAnimSpec(spec.delayedAnimation)
-      ? hydrateUiAnimSpec(spec.delayedAnimation)
+      ? hydrateUiAnimSpec(spec.delayedAnimation, scheduleOnUI)
       : (spec.delayedAnimation as AnimatableValue);
     return withDelay(spec.delayMs ?? 0, inner, spec.reduceMotion);
   }
   const cbId = spec.cbId ?? -1;
   let callback: AnimationCallback | undefined;
-  if (cbId > 0) {
+  if (cbId > 0 && typeof scheduleOnUI === 'function') {
     callback = (finished?: boolean, current?: AnimatableValue): void => {
-      const worklets = tryRequire<{
-        scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
-      }>('react-native-worklets');
-      if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
-        worklets.scheduleOnUI(
-          invokeUiAnimCallback,
-          cbId,
-          Boolean(finished),
-          current as AnimatableValue
-        );
-      }
+      scheduleOnUI(
+        invokeUiAnimCallback,
+        cbId,
+        Boolean(finished),
+        current as AnimatableValue
+      );
     };
   }
   const config: TimingConfig | undefined =

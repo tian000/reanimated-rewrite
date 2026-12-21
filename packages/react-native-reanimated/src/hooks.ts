@@ -313,7 +313,7 @@ function createStyleUpdater<Style extends StyleProps>(
       if (closureValues.some((v) => v === withTiming)) {
         const worklets = getNativeWorkletsBridge();
         if (worklets !== null && typeof worklets.runOnUISync === 'function') {
-          ensureUiAnimSpecSerializables();
+          ensureUiAnimSpecSerializables(worklets.registerCustomSerializable);
           try {
             const uiResult = worklets.runOnUISync(updater as unknown as () => unknown);
             if (uiResult !== null && typeof uiResult === 'object') {
@@ -321,7 +321,9 @@ function createStyleUpdater<Style extends StyleProps>(
               const hydrated: Record<string, unknown> = {};
               for (const k of Object.keys(raw)) {
                 const v = raw[k];
-                hydrated[k] = isUiAnimSpec(v) ? hydrateUiAnimSpec(v) : v;
+                hydrated[k] = isUiAnimSpec(v)
+                  ? hydrateUiAnimSpec(v, worklets.scheduleOnUI)
+                  : v;
               }
               nextStyle = hydrated as Style;
             }
