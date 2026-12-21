@@ -954,23 +954,8 @@ export function withSequence<T extends AnimatableValue>(
         return false;
       }
       active.finished = true;
-      (
-        nextAnimation as unknown as {
-          __stepCompleted?: boolean;
-          __pendingStepCallback?: () => void;
-        }
-      ).__stepCompleted = true;
-      const stepCb = active.callback;
-      const stepVal = active.current;
-      if (typeof stepCb === 'function') {
-        (
-          nextAnimation as unknown as {
-            __pendingStepCallback?: () => void;
-          }
-        ).__pendingStepCallback = (): void => {
-          stepCb(true, stepVal as never);
-        };
-      }
+      (nextAnimation as unknown as { __stepCompleted?: boolean }).__stepCompleted = true;
+      active.callback?.(true, active.current as never);
       sequence.animationIndex += 1;
       const next = animations[sequence.animationIndex];
       if (next === undefined) {
