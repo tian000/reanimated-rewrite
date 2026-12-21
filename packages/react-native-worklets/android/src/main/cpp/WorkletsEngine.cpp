@@ -1876,6 +1876,23 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintRemoteFunction(
     return nullptr;
   }
   payload->setRemote(context.runtimeId, remoteId, name);
+  const uint32_t ownerRuntimeId = context.runtimeId;
+  std::weak_ptr<WorkletsEngine> weak = weak_from_this();
+  payload->setOnDestroy([weak, ownerRuntimeId, remoteId]() {
+    const std::shared_ptr<WorkletsEngine> eng = weak.lock();
+    if (eng == nullptr) {
+      return;
+    }
+    if (ownerRuntimeId == kRnRuntimeId) {
+      (void)eng->scheduleRnJob(RnJob{RnJobKind::ReleaseRemote, nullptr, nullptr, remoteId, nullptr});
+    } else {
+      (void)eng->postToRuntime(ownerRuntimeId, [weak, remoteId](jsi::Runtime&) {
+        if (const std::shared_ptr<WorkletsEngine> live = weak.lock()) {
+          live->remoteFunctions_.remove(remoteId);
+        }
+      });
+    }
+  });
   (void)runtime;
   return payload;
 }
@@ -2277,10 +2294,29 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
   if (remoteFunctions_.info(remoteId, info)) {
     name = info.name;
   }
+  const uint32_t slot = serializable->handleSlot();
+  const uint32_t generation = serializable->handleGeneration();
+  struct RemotePin {
+    std::weak_ptr<WorkletsEngine> engine;
+    uint32_t slot{0};
+    uint32_t generation{0};
+    ~RemotePin() {
+      if (generation != 0) {
+        if (const std::shared_ptr<WorkletsEngine> eng = engine.lock()) {
+          eng->serializables_.releaseRef(slot, generation);
+        }
+      }
+    }
+  };
+  if (generation != 0) {
+    serializables_.retainRef(slot, generation);
+  }
+  auto pin = std::make_shared<RemotePin>(RemotePin{weak, slot, generation});
   jsi::Function function = jsi::Function::createFromHostFunction(
       runtime, jsi::PropNameID::forUtf8(runtime, name.empty() ? std::string("remoteFunction") : name), 0,
-      [weak, remoteId, ownerRuntimeId, callerRuntimeId, name](
+      [weak, remoteId, ownerRuntimeId, callerRuntimeId, name, pin](
           jsi::Runtime& rt, const jsi::Value&, const jsi::Value* args, size_t count) {
+        (void)pin;
         const std::shared_ptr<WorkletsEngine> engine = weak.lock();
         if (engine == nullptr) {
           throw jsi::JSError(rt, "the Worklets engine is gone");
@@ -3232,6 +3268,10 @@ void WorkletsEngine::runRnJob(RnJob& job) {
   jsi::Value result = jsi::Value::undefined();
   std::string error;
   try {
+    if (job.kind == RnJobKind::ReleaseRemote) {
+      remoteFunctions_.remove(job.remoteId);
+      return;
+    }
     if (job.kind == RnJobKind::CallRemote) {
       const std::shared_ptr<jsi::Object> fnObj = remoteFunctions_.object(job.remoteId);
       if (fnObj == nullptr) {
