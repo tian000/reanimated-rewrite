@@ -315,19 +315,20 @@ function createStyleUpdater<Style extends StyleProps>(
       if (closureValues.some((v) => v === withTiming)) {
         const worklets = getNativeWorkletsBridge();
         if (worklets !== null && typeof worklets.runOnUISync === 'function') {
+          const saved: Array<[string, unknown]> = [];
           try {
-            const patchedClosure: Record<string, unknown> = { ...(closure ?? {}) };
-            for (const ck of Object.keys(patchedClosure)) {
-              if (patchedClosure[ck] === withTiming) {
-                patchedClosure[ck] = uiWithTiming;
-              } else if (patchedClosure[ck] === withDelay) {
-                patchedClosure[ck] = uiWithDelay;
+            if (closure !== undefined && closure !== null) {
+              for (const ck of Object.keys(closure)) {
+                if (closure[ck] === withTiming) {
+                  saved.push([ck, closure[ck]]);
+                  closure[ck] = uiWithTiming;
+                } else if (closure[ck] === withDelay) {
+                  saved.push([ck, closure[ck]]);
+                  closure[ck] = uiWithDelay;
+                }
               }
             }
-            const uiUpdater = Object.assign(() => undefined, updater, {
-              __closure: patchedClosure,
-            });
-            const uiResult = worklets.runOnUISync(uiUpdater as unknown as () => unknown);
+            const uiResult = worklets.runOnUISync(updater as unknown as () => unknown);
             if (uiResult !== null && typeof uiResult === 'object') {
               const raw = uiResult as Record<string, unknown>;
               const hydrated: Record<string, unknown> = {};
@@ -341,6 +342,13 @@ function createStyleUpdater<Style extends StyleProps>(
             }
           } catch {
             nextStyle = undefined;
+          } finally {
+            if (closure !== undefined && closure !== null) {
+              for (let i = 0; i < saved.length; i += 1) {
+                const entry = saved[i]!;
+                closure[entry[0]] = entry[1];
+              }
+            }
           }
         }
       }
