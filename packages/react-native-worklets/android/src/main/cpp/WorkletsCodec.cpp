@@ -28,14 +28,12 @@ void recordEncodedRef(uint32_t slot, uint32_t generation) {
 
 namespace jsi = facebook::jsi;
 using reanimated_core::Frame;
-using reanimated_core::FrameReader;
+using reanimated_core::FrameArrayData;
+using reanimated_core::FrameMapData;
+using reanimated_core::FrameObjectData;
 using reanimated_core::FrameTag;
-using reanimated_core::FrameWriter;
+using reanimated_core::FrameValue;
 
-// The native handle behind a JS value, or nullptr when the value is not a
-// reference. A materialized reference is a HostObject; a Synchronizable is a
-// plain object whose `__nativeHandle` is that HostObject, because the JS layer
-// re-decorates it with its own accessors.
 const SerializableRefHostObject* referenceOf(jsi::Runtime& runtime, const jsi::Object& object) {
   if (object.isHostObject(runtime)) {
     const std::shared_ptr<jsi::HostObject> host = object.getHostObject(runtime);
@@ -57,9 +55,6 @@ const SerializableRefHostObject* referenceOf(jsi::Runtime& runtime, const jsi::O
   return dynamic_cast<const SerializableRefHostObject*>(host.get());
 }
 
-// A native identity for cycle detection: a HostObject's address, or the data
-// pointer of an ArrayBuffer/TypedArray. Plain objects have no identity in the
-// JSI surface, so they rely on the frame depth bound instead.
 uint64_t identityOf(jsi::Runtime& runtime, const jsi::Object& object) {
   if (object.isHostObject(runtime)) {
     const std::shared_ptr<jsi::HostObject> host = object.getHostObject(runtime);
@@ -103,149 +98,113 @@ jsi::Array arrayFrom(jsi::Runtime& runtime, const jsi::Value& value) {
   return result.getObject(runtime).getArray(runtime);
 }
 
-std::shared_ptr<const Frame> finishWriter(FrameWriter& writer) {
-  std::optional<Frame> frame = writer.finish();
-  if (!frame.has_value()) {
-    return nullptr;
-  }
-  RW_ASSERT(reanimated_core::FrameValidator::validate(*frame) ==
-            reanimated_core::FrameStatus::Ok);
-  return std::make_shared<const Frame>(std::move(*frame));
-}
-
 }  // namespace
 
 // --- scalar payloads --------------------------------------------------------
 
 std::shared_ptr<const Frame> WorkletsCodec::encodeString(const std::string& text) {
-  FrameWriter writer;
-  if (!writer.writeString(text)) {
+  std::optional<Frame> frame = Frame::fromString(text);
+  if (!frame.has_value()) {
     return nullptr;
   }
-  return finishWriter(writer);
+  return std::make_shared<const Frame>(std::move(*frame));
 }
 
 std::shared_ptr<const Frame> WorkletsCodec::encodeNumber(double value) {
-  FrameWriter writer;
-  if (!writer.writeNumber(value)) {
-    return nullptr;
-  }
-  return finishWriter(writer);
+  return std::make_shared<const Frame>(Frame::fromNumber(value));
 }
 
 std::shared_ptr<const Frame> WorkletsCodec::encodeBoolean(bool value) {
-  FrameWriter writer;
-  if (!writer.writeBool(value)) {
-    return nullptr;
-  }
-  return finishWriter(writer);
+  return std::make_shared<const Frame>(Frame::fromBool(value));
 }
 
 std::shared_ptr<const Frame> WorkletsCodec::encodeUndefined() {
-  FrameWriter writer;
-  if (!writer.writeUndefined()) {
-    return nullptr;
-  }
-  return finishWriter(writer);
+  return std::make_shared<const Frame>(Frame::fromUndefined());
 }
 
 std::shared_ptr<const Frame> WorkletsCodec::encodeNull() {
-  FrameWriter writer;
-  if (!writer.writeNull()) {
-    return nullptr;
-  }
-  return finishWriter(writer);
+  return std::make_shared<const Frame>(Frame::fromNull());
 }
 
 bool WorkletsCodec::readString(const Frame& frame, std::string& out) {
-  FrameReader reader(frame);
-  FrameTag tag = FrameTag::Undefined;
-  if (!reader.next(tag) || tag != FrameTag::String) {
+  if (frame.empty() || frame.tag() != FrameTag::String) {
     return false;
   }
-  std::string_view text;
-  if (!reader.readString(text) || !reader.atEnd()) {
-    return false;
-  }
-  out.assign(text);
+  out = std::get<std::string>(frame.root().payload);
   return true;
 }
 
-// --- encode -----------------------------------------------------------------
+// --- encode (single direct pass: jsi::Value -> immutable FrameValue) --------
 
 std::shared_ptr<const Frame> WorkletsCodec::encode(
-    RuntimeContext& context,
-    const jsi::Value& value,
+    RuntimeContext& context, const jsi::Value& value,
     std::vector<std::pair<uint32_t, uint32_t>>* outRefs) {
   reanimated_core::assertNoCoreLockHeldForJsi();
   RW_ASSERT(context.runtime != nullptr);
   EncodeRefsScope refsScope(outRefs);
-  jsi::Runtime& runtime = *context.runtime;
-  // Fast path: on the RN runtime (where JS `serializable.ts` already routed
-  // custom serializables and ArrayBufferViews) or for primitives, the core
-  // bridge encodes plain graphs in one pass.
-  if (context.runtimeId == kRnRuntimeId || !value.isObject()) {
-    if (std::optional<Frame> plain = context.bridge.encode(runtime, value); plain.has_value()) {
-      return std::make_shared<const Frame>(std::move(*plain));
-    }
-  }
-  context.encodeFallbacks += 1;
-  FrameWriter writer;
-  if (!writeValue(context, value, writer, 0)) {
+  EncodeBudget budget;
+  std::optional<FrameValue> root = encodeValue(context, value, budget, 0);
+  if (!root.has_value()) {
     return nullptr;
   }
-  return finishWriter(writer);
+  std::optional<Frame> frame = Frame::create(std::move(*root));
+  if (!frame.has_value()) {
+    return nullptr;
+  }
+  return std::make_shared<const Frame>(std::move(*frame));
 }
 
-bool WorkletsCodec::writeValue(RuntimeContext& context,
-                               const jsi::Value& value,
-                               FrameWriter& writer,
-                               uint32_t depth) {
+std::optional<FrameValue> WorkletsCodec::encodeValue(RuntimeContext& context,
+                                                     const jsi::Value& value, EncodeBudget& budget,
+                                                     uint32_t depth) {
   jsi::Runtime& runtime = *context.runtime;
-  if (depth > reanimated_core::kFrameMaxDepth) {
-    return false;
+  if (!budget.enterNode(depth)) {
+    return std::nullopt;
   }
   if (value.isUndefined()) {
-    return writer.writeUndefined();
+    return FrameValue::makeUndefined();
   }
   if (value.isNull()) {
-    return writer.writeNull();
+    return FrameValue::makeNull();
   }
   if (value.isBool()) {
-    return writer.writeBool(value.getBool());
+    return FrameValue::makeBool(value.getBool());
   }
   if (value.isNumber()) {
-    return writer.writeNumber(value.getNumber());
+    return FrameValue::makeNumber(value.getNumber());
   }
   if (value.isString()) {
-    return writer.writeString(value.getString(runtime).utf8(runtime));
+    std::string utf8 = value.getString(runtime).utf8(runtime);
+    if (utf8.size() > reanimated_core::kFrameMaxStringBytes) {
+      return std::nullopt;
+    }
+    return FrameValue::makeString(std::move(utf8));
   }
   if (value.isObject()) {
-    return writeObject(context, value.getObject(runtime), writer, depth);
+    return encodeObject(context, value.getObject(runtime), budget, depth);
   }
   if (value.isBigInt()) {
     const std::shared_ptr<NativeSerializable> serializable =
         host_.serializableForBigInt(context, value);
     if (serializable == nullptr || !serializable->hasHandle()) {
-      return false;
+      return std::nullopt;
     }
     recordEncodedRef(serializable->handleSlot(), serializable->handleGeneration());
-    return writer.writeHandleRef(serializable->handleSlot(), serializable->handleGeneration(),
-                                 static_cast<uint8_t>(SerializableKind::BigInt));
+    return FrameValue::makeHandleRef(serializable->handleSlot(), serializable->handleGeneration(),
+                                     static_cast<uint8_t>(SerializableKind::BigInt));
   }
   if (value.isSymbol()) {
-    return writer.writeString(value.getSymbol(runtime).toString(runtime));
+    return FrameValue::makeString(value.getSymbol(runtime).toString(runtime));
   }
-  return false;
+  return std::nullopt;
 }
 
-bool WorkletsCodec::writeReference(RuntimeContext& context,
-                                   const jsi::Object& object,
-                                   FrameWriter& writer) {
+std::optional<FrameValue> WorkletsCodec::encodeReference(RuntimeContext& context,
+                                                         const jsi::Object& object) {
   jsi::Runtime& runtime = *context.runtime;
   const SerializableRefHostObject* reference = referenceOf(runtime, object);
   if (reference == nullptr) {
-    return false;
+    return std::nullopt;
   }
   RW_ASSERT(reference->generation() != 0);
   if (reference->serializableKind() == SerializableKind::Value) {
@@ -253,196 +212,217 @@ bool WorkletsCodec::writeReference(RuntimeContext& context,
         host_.lookupSerializable(reference->slot(), reference->generation());
     if (child != nullptr && !child->shouldPersistRemote() && child->payload() != nullptr &&
         child->payload()->stats().refCount == 0) {
-      bool decoded = false;
-      const jsi::Value inner = decode(context, *child->payload(), decoded);
-      if (decoded) {
-        return writeValue(context, inner, writer, 0);
-      }
+      // Pure immutable value: share its root directly with zero re-encoding.
+      return child->payload()->root();
     }
   }
   recordEncodedRef(reference->slot(), reference->generation());
-  return writer.writeHandleRef(reference->slot(), reference->generation(),
-                               static_cast<uint8_t>(reference->serializableKind()));
+  return FrameValue::makeHandleRef(reference->slot(), reference->generation(),
+                                   static_cast<uint8_t>(reference->serializableKind()));
 }
 
-bool WorkletsCodec::writeArray(RuntimeContext& context,
-                               const jsi::Object& object,
-                               FrameWriter& writer,
-                               uint32_t depth) {
+std::optional<FrameValue> WorkletsCodec::encodeArray(RuntimeContext& context,
+                                                     const jsi::Object& object,
+                                                     EncodeBudget& budget, uint32_t depth) {
   jsi::Runtime& runtime = *context.runtime;
   const jsi::Array array = object.getArray(runtime);
   const size_t count = array.size(runtime);
   if (count > reanimated_core::kFrameMaxContainerEntries) {
-    return false;
+    return std::nullopt;
   }
-  if (!writer.beginArray(identityOf(runtime, object), static_cast<uint32_t>(count))) {
-    return false;
+  const uint64_t identity = identityOf(runtime, object);
+  if (!budget.enterContainer(identity)) {
+    return std::nullopt;
   }
+  std::vector<FrameValue> items;
+  items.reserve(count);
   for (size_t index = 0; index < count; ++index) {
-    if (!writeValue(context, array.getValueAtIndex(runtime, index), writer, depth + 1)) {
-      return false;
+    std::optional<FrameValue> elem =
+        encodeValue(context, array.getValueAtIndex(runtime, index), budget, depth + 1);
+    if (!elem.has_value()) {
+      budget.leaveContainer(identity);
+      return std::nullopt;
     }
+    items.push_back(std::move(*elem));
   }
-  return writer.endContainer();
+  budget.leaveContainer(identity);
+  return FrameValue::makeArray(std::move(items));
 }
 
-bool WorkletsCodec::writeTypedArray(RuntimeContext& context,
-                                    const jsi::Object& object,
-                                    FrameWriter& writer) {
+std::optional<FrameValue> WorkletsCodec::encodeTypedArray(RuntimeContext& context,
+                                                          const jsi::Object& object) {
   jsi::Runtime& runtime = *context.runtime;
   const jsi::TypedArray typed = object.asTypedArray(runtime);
   const jsi::Value constructorValue = typed.getProperty(runtime, "constructor");
   if (!constructorValue.isObject()) {
-    return false;
+    return std::nullopt;
   }
-  const std::string name =
-      stringProperty(runtime, constructorValue.getObject(runtime), "name");
+  const std::string name = stringProperty(runtime, constructorValue.getObject(runtime), "name");
   reanimated_core::FrameTypedArrayKind kind = reanimated_core::FrameTypedArrayKind::Uint8;
   if (!reanimated_core::typedArrayKindFromName(name, kind)) {
-    return false;
+    return std::nullopt;
   }
   jsi::TypedArray mutableTyped = object.asTypedArray(runtime);
   const jsi::ArrayBuffer buffer = mutableTyped.buffer(runtime);
   const size_t offset = mutableTyped.byteOffset(runtime);
   const size_t byteLength = mutableTyped.byteLength(runtime);
   const uint8_t* base = buffer.data(runtime);
-  if (byteLength != 0 && base == nullptr) {
-    return false;
+  if ((byteLength != 0 && base == nullptr) || byteLength > reanimated_core::kFrameMaxBlobBytes) {
+    return std::nullopt;
   }
-  const char* start =
-      reinterpret_cast<const char*>(base == nullptr ? base : base + offset);
-  return writer.writeTypedArray(kind, identityOf(runtime, object),
-                               std::string_view(start, byteLength));
+  const uint8_t* start = base == nullptr ? nullptr : base + offset;
+  std::vector<uint8_t> bytes;
+  if (byteLength > 0) {
+    bytes.assign(start, start + byteLength);
+  }
+  return FrameValue::makeTypedArray(kind, std::move(bytes));
 }
 
-bool WorkletsCodec::writeMap(RuntimeContext& context,
-                             const jsi::Object& object,
-                             FrameWriter& writer,
-                             uint32_t depth) {
+std::optional<FrameValue> WorkletsCodec::encodeMap(RuntimeContext& context,
+                                                   const jsi::Object& object, EncodeBudget& budget,
+                                                   uint32_t depth) {
   jsi::Runtime& runtime = *context.runtime;
   const jsi::Value sizeValue = object.getProperty(runtime, "size");
   if (!sizeValue.isNumber()) {
-    return false;
+    return std::nullopt;
   }
   const double entryCount = sizeValue.getNumber();
   if (entryCount < 0.0 ||
       entryCount > static_cast<double>(reanimated_core::kFrameMaxContainerEntries)) {
-    return false;
+    return std::nullopt;
   }
   const uint32_t entries = static_cast<uint32_t>(entryCount);
-  if (!writer.beginMap(identityOf(runtime, object), entries)) {
-    return false;
+  const uint64_t identity = identityOf(runtime, object);
+  if (!budget.enterContainer(identity)) {
+    return std::nullopt;
   }
   const jsi::Array pairs = arrayFrom(runtime, jsi::Value(runtime, object));
   if (pairs.size(runtime) != entries) {
-    return false;
+    budget.leaveContainer(identity);
+    return std::nullopt;
   }
+  std::vector<FrameValue::MapEntry> out;
+  out.reserve(entries);
   for (uint32_t index = 0; index < entries; ++index) {
     const jsi::Value pairValue = pairs.getValueAtIndex(runtime, index);
     if (!pairValue.isObject()) {
-      return false;
+      budget.leaveContainer(identity);
+      return std::nullopt;
     }
     const jsi::Array pair = pairValue.getObject(runtime).getArray(runtime);
     if (pair.size(runtime) != 2) {
-      return false;
+      budget.leaveContainer(identity);
+      return std::nullopt;
     }
-    if (!writeValue(context, pair.getValueAtIndex(runtime, 0), writer, depth + 1) ||
-        !writeValue(context, pair.getValueAtIndex(runtime, 1), writer, depth + 1)) {
-      return false;
+    std::optional<FrameValue> k =
+        encodeValue(context, pair.getValueAtIndex(runtime, 0), budget, depth + 1);
+    std::optional<FrameValue> v =
+        encodeValue(context, pair.getValueAtIndex(runtime, 1), budget, depth + 1);
+    if (!k.has_value() || !v.has_value()) {
+      budget.leaveContainer(identity);
+      return std::nullopt;
     }
+    out.push_back(FrameValue::MapEntry{std::move(*k), std::move(*v)});
   }
-  return writer.endContainer();
+  budget.leaveContainer(identity);
+  return FrameValue::makeMap(std::move(out));
 }
 
-bool WorkletsCodec::writeSet(RuntimeContext& context,
-                             const jsi::Object& object,
-                             FrameWriter& writer,
-                             uint32_t depth) {
+std::optional<FrameValue> WorkletsCodec::encodeSet(RuntimeContext& context,
+                                                   const jsi::Object& object, EncodeBudget& budget,
+                                                   uint32_t depth) {
   jsi::Runtime& runtime = *context.runtime;
   const jsi::Value sizeValue = object.getProperty(runtime, "size");
   if (!sizeValue.isNumber()) {
-    return false;
+    return std::nullopt;
   }
   const double entryCount = sizeValue.getNumber();
   if (entryCount < 0.0 ||
       entryCount > static_cast<double>(reanimated_core::kFrameMaxContainerEntries)) {
-    return false;
+    return std::nullopt;
   }
   const uint32_t entries = static_cast<uint32_t>(entryCount);
-  if (!writer.beginSet(identityOf(runtime, object), entries)) {
-    return false;
+  const uint64_t identity = identityOf(runtime, object);
+  if (!budget.enterContainer(identity)) {
+    return std::nullopt;
   }
   const jsi::Array values = arrayFrom(runtime, jsi::Value(runtime, object));
   if (values.size(runtime) != entries) {
-    return false;
+    budget.leaveContainer(identity);
+    return std::nullopt;
   }
+  std::vector<FrameValue> out;
+  out.reserve(entries);
   for (uint32_t index = 0; index < entries; ++index) {
-    if (!writeValue(context, values.getValueAtIndex(runtime, index), writer, depth + 1)) {
-      return false;
+    std::optional<FrameValue> elem =
+        encodeValue(context, values.getValueAtIndex(runtime, index), budget, depth + 1);
+    if (!elem.has_value()) {
+      budget.leaveContainer(identity);
+      return std::nullopt;
     }
+    out.push_back(std::move(*elem));
   }
-  return writer.endContainer();
+  budget.leaveContainer(identity);
+  return FrameValue::makeSet(std::move(out));
 }
 
-bool WorkletsCodec::writePlainObject(RuntimeContext& context,
-                                     const jsi::Object& object,
-                                     FrameWriter& writer,
-                                     uint32_t depth) {
+std::optional<FrameValue> WorkletsCodec::encodePlainObject(RuntimeContext& context,
+                                                           const jsi::Object& object,
+                                                           EncodeBudget& budget, uint32_t depth) {
   jsi::Runtime& runtime = *context.runtime;
   const jsi::Array names = object.getPropertyNames(runtime);
   const size_t nameCount = names.size(runtime);
-  std::vector<std::string> keys;
-  keys.reserve(nameCount < reanimated_core::kFrameMaxContainerEntries
-                   ? nameCount
-                   : reanimated_core::kFrameMaxContainerEntries);
+  const uint64_t identity = identityOf(runtime, object);
+  if (!budget.enterContainer(identity)) {
+    return std::nullopt;
+  }
+  std::vector<FrameValue::Property> props;
+  props.reserve(nameCount < reanimated_core::kFrameMaxContainerEntries
+                    ? nameCount
+                    : reanimated_core::kFrameMaxContainerEntries);
   for (size_t index = 0; index < nameCount; ++index) {
     const jsi::Value name = names.getValueAtIndex(runtime, index);
     if (!name.isString()) {
-      // Symbol keys have no wire representation; skipping them is counted by the
-      // bridge on its own path and reported there, never silently invented here.
       continue;
     }
-    keys.push_back(name.getString(runtime).utf8(runtime));
-    if (keys.size() > reanimated_core::kFrameMaxContainerEntries) {
-      return false;
+    std::string key = name.getString(runtime).utf8(runtime);
+    if (key.size() > reanimated_core::kFrameMaxStringBytes ||
+        props.size() >= reanimated_core::kFrameMaxContainerEntries) {
+      budget.leaveContainer(identity);
+      return std::nullopt;
     }
-  }
-  if (!writer.beginObject(identityOf(runtime, object), static_cast<uint32_t>(keys.size()))) {
-    return false;
-  }
-  for (const std::string& key : keys) {
-    if (!writer.writePropertyName(key)) {
-      return false;
+    const jsi::PropNameID propId = context.bridge.propNameId(runtime, key);
+    std::optional<FrameValue> val =
+        encodeValue(context, object.getProperty(runtime, propId), budget, depth + 1);
+    if (!val.has_value()) {
+      budget.leaveContainer(identity);
+      return std::nullopt;
     }
-    if (!writeValue(context, object.getProperty(runtime, key.c_str()), writer, depth + 1)) {
-      return false;
-    }
+    props.push_back(FrameValue::Property{std::move(key), std::move(*val)});
   }
-  return writer.endContainer();
+  budget.leaveContainer(identity);
+  return FrameValue::makeObject(std::move(props));
 }
 
-bool WorkletsCodec::writeObject(RuntimeContext& context,
-                                const jsi::Object& object,
-                                FrameWriter& writer,
-                                uint32_t depth) {
+std::optional<FrameValue> WorkletsCodec::encodeObject(RuntimeContext& context,
+                                                      const jsi::Object& object,
+                                                      EncodeBudget& budget, uint32_t depth) {
   jsi::Runtime& runtime = *context.runtime;
   if (depth > reanimated_core::kFrameMaxDepth) {
-    return false;
+    return std::nullopt;
   }
   if (referenceOf(runtime, object) != nullptr) {
-    return writeReference(context, object, writer);
+    return encodeReference(context, object);
   }
   if (object.isFunction(runtime)) {
     const std::shared_ptr<NativeSerializable> serializable =
         host_.serializableForFunction(context, object.getFunction(runtime), std::string());
     if (serializable == nullptr || !serializable->hasHandle()) {
-      return false;
+      return std::nullopt;
     }
-    // The wire carries a reference to the function's payload, never the function.
     recordEncodedRef(serializable->handleSlot(), serializable->handleGeneration());
-    return writer.writeHandleRef(serializable->handleSlot(),
-                                 serializable->handleGeneration(),
-                                 static_cast<uint8_t>(SerializableKind::RemoteFunction));
+    return FrameValue::makeHandleRef(serializable->handleSlot(), serializable->handleGeneration(),
+                                     static_cast<uint8_t>(SerializableKind::RemoteFunction));
   }
   const jsi::Value isRemotePlaceholder = object.getProperty(runtime, "__remoteFunction");
   if (isRemotePlaceholder.isBool() && isRemotePlaceholder.getBool()) {
@@ -450,19 +430,18 @@ bool WorkletsCodec::writeObject(RuntimeContext& context,
     const jsi::Value remoteRtVal = object.getProperty(runtime, "__remoteRuntimeId");
     if (remoteIdVal.isNumber() && remoteRtVal.isNumber()) {
       const std::shared_ptr<NativeSerializable> serializable =
-          host_.serializableForRemotePlaceholder(
-              static_cast<uint32_t>(remoteRtVal.getNumber()),
-              static_cast<uint32_t>(remoteIdVal.getNumber()));
+          host_.serializableForRemotePlaceholder(static_cast<uint32_t>(remoteRtVal.getNumber()),
+                                                 static_cast<uint32_t>(remoteIdVal.getNumber()));
       if (serializable != nullptr && serializable->hasHandle()) {
         recordEncodedRef(serializable->handleSlot(), serializable->handleGeneration());
-        return writer.writeHandleRef(serializable->handleSlot(),
-                                     serializable->handleGeneration(),
-                                     static_cast<uint8_t>(SerializableKind::RemoteFunction));
+        return FrameValue::makeHandleRef(serializable->handleSlot(),
+                                         serializable->handleGeneration(),
+                                         static_cast<uint8_t>(SerializableKind::RemoteFunction));
       }
     }
   }
   if (object.isArray(runtime)) {
-    return writeArray(context, object, writer, depth);
+    return encodeArray(context, object, budget, depth);
   }
   if (object.isTypedArray(runtime)) {
     jsi::TypedArray ta = object.getTypedArray(runtime);
@@ -474,37 +453,37 @@ bool WorkletsCodec::writeObject(RuntimeContext& context,
           host_.serializableForArrayBufferView(context, object);
       if (abv != nullptr && abv->hasHandle()) {
         recordEncodedRef(abv->handleSlot(), abv->handleGeneration());
-        return writer.writeHandleRef(abv->handleSlot(), abv->handleGeneration(),
-                                     static_cast<uint8_t>(SerializableKind::ArrayBufferView));
+        return FrameValue::makeHandleRef(abv->handleSlot(), abv->handleGeneration(),
+                                         static_cast<uint8_t>(SerializableKind::ArrayBufferView));
       }
     }
-    return writeTypedArray(context, object, writer);
+    return encodeTypedArray(context, object);
   }
   if (isInstanceOf(runtime, object, "DataView")) {
     const std::shared_ptr<NativeSerializable> abv =
         host_.serializableForArrayBufferView(context, object);
     if (abv != nullptr && abv->hasHandle()) {
       recordEncodedRef(abv->handleSlot(), abv->handleGeneration());
-      return writer.writeHandleRef(abv->handleSlot(), abv->handleGeneration(),
-                                   static_cast<uint8_t>(SerializableKind::ArrayBufferView));
+      return FrameValue::makeHandleRef(abv->handleSlot(), abv->handleGeneration(),
+                                       static_cast<uint8_t>(SerializableKind::ArrayBufferView));
     }
-    return false;
+    return std::nullopt;
   }
   if (context.runtimeId != kRnRuntimeId) {
     const std::shared_ptr<NativeSerializable> custom =
         host_.tryEncodeCustomSerializable(context, object);
     if (custom != nullptr && custom->hasHandle()) {
       recordEncodedRef(custom->handleSlot(), custom->handleGeneration());
-      return writer.writeHandleRef(custom->handleSlot(), custom->handleGeneration(),
-                                   static_cast<uint8_t>(SerializableKind::Custom));
+      return FrameValue::makeHandleRef(custom->handleSlot(), custom->handleGeneration(),
+                                       static_cast<uint8_t>(SerializableKind::Custom));
     }
     if (object.isHostObject(runtime)) {
       const std::shared_ptr<NativeSerializable> hostRef =
           host_.serializableForHostObject(context, object.getHostObject(runtime));
       if (hostRef != nullptr && hostRef->hasHandle()) {
         recordEncodedRef(hostRef->handleSlot(), hostRef->handleGeneration());
-        return writer.writeHandleRef(hostRef->handleSlot(), hostRef->handleGeneration(),
-                                     static_cast<uint8_t>(SerializableKind::HostObject));
+        return FrameValue::makeHandleRef(hostRef->handleSlot(), hostRef->handleGeneration(),
+                                         static_cast<uint8_t>(SerializableKind::HostObject));
       }
     }
   }
@@ -512,53 +491,46 @@ bool WorkletsCodec::writeObject(RuntimeContext& context,
     const jsi::ArrayBuffer buffer = object.getArrayBuffer(runtime);
     const size_t size = buffer.size(runtime);
     const uint8_t* data = buffer.data(runtime);
-    if (size != 0 && data == nullptr) {
-      return false;
+    if ((size != 0 && data == nullptr) || size > reanimated_core::kFrameMaxBlobBytes) {
+      return std::nullopt;
     }
-    return writer.writeArrayBuffer(
-        identityOf(runtime, object),
-        std::string_view(reinterpret_cast<const char*>(data), size));
+    std::vector<uint8_t> bytes;
+    if (size > 0) {
+      bytes.assign(data, data + size);
+    }
+    return FrameValue::makeArrayBuffer(std::move(bytes));
   }
   if (isInstanceOf(runtime, object, "Map")) {
-    return writeMap(context, object, writer, depth);
+    return encodeMap(context, object, budget, depth);
   }
   if (isInstanceOf(runtime, object, "Set")) {
-    return writeSet(context, object, writer, depth);
+    return encodeSet(context, object, budget, depth);
   }
   if (isInstanceOf(runtime, object, "RegExp")) {
-    return writer.writeRegExp(stringProperty(runtime, object, "source"),
-                              stringProperty(runtime, object, "flags"));
+    return FrameValue::makeRegExp(stringProperty(runtime, object, "source"),
+                                  stringProperty(runtime, object, "flags"));
   }
   if (isInstanceOf(runtime, object, "Error")) {
-    return writer.writeError(stringProperty(runtime, object, "name"),
-                             stringProperty(runtime, object, "message"),
-                             stringProperty(runtime, object, "stack"));
+    return FrameValue::makeError(stringProperty(runtime, object, "name"),
+                                 stringProperty(runtime, object, "message"),
+                                 stringProperty(runtime, object, "stack"));
   }
   if (object.isHostObject(runtime)) {
-    // A HostObject this module did not mint (a TurboModule, a third-party JSI
-    // object) cannot cross a runtime boundary: fail instead of sending a shell.
-    return false;
+    return std::nullopt;
   }
-  return writePlainObject(context, object, writer, depth);
+  return encodePlainObject(context, object, budget, depth);
 }
 
-// --- decode -----------------------------------------------------------------
+// --- decode (single direct pass: immutable FrameValue -> jsi::Value) --------
 
-jsi::Value WorkletsCodec::readValue(RuntimeContext& context,
-                                    FrameReader& reader,
-                                    uint32_t depth,
-                                    bool& ok) {
+jsi::Value WorkletsCodec::decodeValue(RuntimeContext& context, const FrameValue& value,
+                                      uint32_t depth, bool& ok) {
   jsi::Runtime& runtime = *context.runtime;
   if (depth > reanimated_core::kFrameMaxDepth) {
     ok = false;
     return jsi::Value::undefined();
   }
-  FrameTag tag = FrameTag::Undefined;
-  if (!reader.next(tag)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  switch (tag) {
+  switch (value.tag) {
     case FrameTag::Undefined:
       return jsi::Value::undefined();
     case FrameTag::Null:
@@ -567,267 +539,137 @@ jsi::Value WorkletsCodec::readValue(RuntimeContext& context,
       return jsi::Value(true);
     case FrameTag::False:
       return jsi::Value(false);
-    case FrameTag::Number: {
-      double number = 0.0;
-      if (!reader.readNumber(number)) {
-        ok = false;
-        return jsi::Value::undefined();
+    case FrameTag::Number:
+      return jsi::Value(std::get<double>(value.payload));
+    case FrameTag::String:
+      return jsi::Value(jsi::String::createFromUtf8(runtime, std::get<std::string>(value.payload)));
+    case FrameTag::Array: {
+      const auto& items = std::get<std::shared_ptr<const FrameArrayData>>(value.payload)->items;
+      jsi::Array array(runtime, items.size());
+      for (size_t index = 0; index < items.size(); ++index) {
+        jsi::Value element = decodeValue(context, items[index], depth + 1, ok);
+        if (!ok) {
+          return jsi::Value::undefined();
+        }
+        array.setValueAtIndex(runtime, index, std::move(element));
       }
-      return jsi::Value(number);
+      return jsi::Value(std::move(array));
     }
-    case FrameTag::String: {
-      std::string_view text;
-      if (!reader.readString(text)) {
-        ok = false;
-        return jsi::Value::undefined();
+    case FrameTag::Object: {
+      const auto& props = std::get<std::shared_ptr<const FrameObjectData>>(value.payload)->props;
+      jsi::Object object(runtime);
+      for (const FrameValue::Property& prop : props) {
+        jsi::Value property = decodeValue(context, prop.value, depth + 1, ok);
+        if (!ok) {
+          return jsi::Value::undefined();
+        }
+        object.setProperty(runtime, context.bridge.propNameId(runtime, prop.key),
+                           std::move(property));
       }
-      return jsi::Value(jsi::String::createFromUtf8(runtime, std::string(text)));
+      return jsi::Value(std::move(object));
     }
-    case FrameTag::Array:
-      return readArray(context, reader, depth, ok);
-    case FrameTag::Object:
-      return readObject(context, reader, depth, ok);
-    case FrameTag::ArrayBuffer:
-      return readArrayBuffer(context, reader, ok);
-    case FrameTag::TypedArray:
-      return readTypedArray(context, reader, ok);
-    case FrameTag::Map:
-      return readMap(context, reader, depth, ok);
-    case FrameTag::Set:
-      return readSet(context, reader, depth, ok);
-    case FrameTag::RegExp:
-      return readRegExp(context, reader, ok);
-    case FrameTag::Error:
-      return readError(context, reader, ok);
+    case FrameTag::ArrayBuffer: {
+      const auto& bytes = std::get<std::vector<uint8_t>>(value.payload);
+      auto storage = std::make_shared<reanimated_core::FrameByteBuffer>(bytes);
+      jsi::ArrayBuffer buffer(runtime, std::move(storage));
+      buffer.setExternalMemoryPressure(runtime, bytes.size());
+      return jsi::Value(std::move(buffer));
+    }
+    case FrameTag::TypedArray: {
+      const auto& typed = std::get<FrameValue::TypedArray>(value.payload);
+      auto storage = std::make_shared<reanimated_core::FrameByteBuffer>(typed.bytes);
+      jsi::ArrayBuffer buffer(runtime, std::move(storage));
+      const jsi::Function constructor = runtime.global().getPropertyAsFunction(
+          runtime, reanimated_core::typedArrayKindName(typed.kind));
+      jsi::Object out = constructor.callAsConstructor(runtime, buffer).getObject(runtime);
+      out.setExternalMemoryPressure(runtime, typed.bytes.size());
+      return jsi::Value(std::move(out));
+    }
+    case FrameTag::Map: {
+      const auto& entries = std::get<std::shared_ptr<const FrameMapData>>(value.payload)->entries;
+      const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "Map");
+      jsi::Object map =
+          constructor.callAsConstructor(runtime, jsi::Value::undefined()).getObject(runtime);
+      const jsi::Function set = map.getPropertyAsFunction(runtime, "set");
+      for (const FrameValue::MapEntry& entry : entries) {
+        jsi::Value key = decodeValue(context, entry.key, depth + 1, ok);
+        if (!ok) {
+          return jsi::Value::undefined();
+        }
+        jsi::Value val = decodeValue(context, entry.value, depth + 1, ok);
+        if (!ok) {
+          return jsi::Value::undefined();
+        }
+        (void)set.callWithThis(runtime, map, key, val);
+      }
+      return jsi::Value(std::move(map));
+    }
+    case FrameTag::Set: {
+      const auto& items = std::get<std::shared_ptr<const FrameArrayData>>(value.payload)->items;
+      const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "Set");
+      jsi::Object setObject =
+          constructor.callAsConstructor(runtime, jsi::Value::undefined()).getObject(runtime);
+      const jsi::Function add = setObject.getPropertyAsFunction(runtime, "add");
+      for (const FrameValue& item : items) {
+        jsi::Value element = decodeValue(context, item, depth + 1, ok);
+        if (!ok) {
+          return jsi::Value::undefined();
+        }
+        (void)add.callWithThis(runtime, setObject, element);
+      }
+      return jsi::Value(std::move(setObject));
+    }
+    case FrameTag::RegExp: {
+      const auto& rx = std::get<FrameValue::RegExp>(value.payload);
+      const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "RegExp");
+      return constructor.callAsConstructor(runtime, jsi::String::createFromUtf8(runtime, rx.pattern),
+                                           jsi::String::createFromUtf8(runtime, rx.flags));
+    }
+    case FrameTag::Error: {
+      const auto& err = std::get<FrameValue::Error>(value.payload);
+      const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "Error");
+      jsi::Object error =
+          constructor.callAsConstructor(runtime, jsi::String::createFromUtf8(runtime, err.message))
+              .getObject(runtime);
+      if (!err.name.empty()) {
+        error.setProperty(runtime, "name", jsi::String::createFromUtf8(runtime, err.name));
+      }
+      if (!err.stack.empty()) {
+        error.setProperty(runtime, "stack", jsi::String::createFromUtf8(runtime, err.stack));
+      }
+      return jsi::Value(std::move(error));
+    }
     case FrameTag::WorkletClosureRef:
     case FrameTag::RemoteFunctionRef:
-    case FrameTag::HandleRef:
-      return readReference(context, reader, ok);
+      ok = false;
+      return jsi::Value::undefined();
+    case FrameTag::HandleRef: {
+      const auto& ref = std::get<FrameValue::HandleRef>(value.payload);
+      RW_ASSERT(ref.handleKind < kSerializableKindCount);
+      const std::shared_ptr<NativeSerializable> serializable =
+          host_.lookupSerializable(ref.slot, ref.generation);
+      if (serializable == nullptr) {
+        android::logWarn("decodeValue: stale handle slot=%u gen=%u kind=%u", ref.slot,
+                         ref.generation, ref.handleKind);
+        ok = false;
+        return jsi::Value::undefined();
+      }
+      return host_.materializeSerializable(context, serializable);
+    }
   }
   ok = false;
   return jsi::Value::undefined();
 }
 
-jsi::Value WorkletsCodec::readArray(RuntimeContext& context,
-                                    FrameReader& reader,
-                                    uint32_t depth,
-                                    bool& ok) {
-  jsi::Runtime& runtime = *context.runtime;
-  uint32_t count = 0;
-  if (!reader.readContainerCount(count)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  jsi::Array array(runtime, count);
-  for (uint32_t index = 0; index < count; ++index) {
-    jsi::Value element = readValue(context, reader, depth + 1, ok);
-    if (!ok) {
-      return jsi::Value::undefined();
-    }
-    array.setValueAtIndex(runtime, index, std::move(element));
-  }
-  if (!reader.endContainer()) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  return jsi::Value(std::move(array));
-}
-
-jsi::Value WorkletsCodec::readObject(RuntimeContext& context,
-                                     FrameReader& reader,
-                                     uint32_t depth,
-                                     bool& ok) {
-  jsi::Runtime& runtime = *context.runtime;
-  uint32_t count = 0;
-  if (!reader.readContainerCount(count)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  jsi::Object object(runtime);
-  for (uint32_t index = 0; index < count; ++index) {
-    std::string_view key;
-    if (!reader.readPropertyName(key)) {
-      ok = false;
-      return jsi::Value::undefined();
-    }
-    jsi::Value property = readValue(context, reader, depth + 1, ok);
-    if (!ok) {
-      return jsi::Value::undefined();
-    }
-    // The bridge's bounded prop-name cache returns a PropNameID *by value* (P5).
-    object.setProperty(runtime, context.bridge.propNameId(runtime, key), std::move(property));
-  }
-  if (!reader.endContainer()) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  return jsi::Value(std::move(object));
-}
-
-jsi::Value WorkletsCodec::readArrayBuffer(RuntimeContext& context, FrameReader& reader, bool& ok) {
-  jsi::Runtime& runtime = *context.runtime;
-  std::string_view bytes;
-  if (!reader.readBlob(bytes)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  auto storage = std::make_shared<reanimated_core::FrameByteBuffer>(bytes);
-  jsi::ArrayBuffer buffer(runtime, std::move(storage));
-  // P2: the bytes live in native memory, so report them to Hermes.
-  buffer.setExternalMemoryPressure(runtime, bytes.size());
-  return jsi::Value(std::move(buffer));
-}
-
-jsi::Value WorkletsCodec::readTypedArray(RuntimeContext& context, FrameReader& reader, bool& ok) {
-  jsi::Runtime& runtime = *context.runtime;
-  reanimated_core::FrameTypedArrayKind kind = reanimated_core::FrameTypedArrayKind::Uint8;
-  std::string_view bytes;
-  if (!reader.readTypedArray(kind, bytes)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  auto storage = std::make_shared<reanimated_core::FrameByteBuffer>(bytes);
-  jsi::ArrayBuffer buffer(runtime, std::move(storage));
-  const jsi::Function constructor =
-      runtime.global().getPropertyAsFunction(runtime, reanimated_core::typedArrayKindName(kind));
-  jsi::Object typed = constructor.callAsConstructor(runtime, buffer).getObject(runtime);
-  typed.setExternalMemoryPressure(runtime, bytes.size());
-  return jsi::Value(std::move(typed));
-}
-
-jsi::Value WorkletsCodec::readMap(RuntimeContext& context,
-                                  FrameReader& reader,
-                                  uint32_t depth,
-                                  bool& ok) {
-  jsi::Runtime& runtime = *context.runtime;
-  uint32_t entries = 0;
-  if (!reader.readContainerCount(entries)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "Map");
-  jsi::Object map =
-      constructor.callAsConstructor(runtime, jsi::Value::undefined()).getObject(runtime);
-  const jsi::Function set = map.getPropertyAsFunction(runtime, "set");
-  for (uint32_t index = 0; index < entries; ++index) {
-    jsi::Value key = readValue(context, reader, depth + 1, ok);
-    if (!ok) {
-      return jsi::Value::undefined();
-    }
-    jsi::Value value = readValue(context, reader, depth + 1, ok);
-    if (!ok) {
-      return jsi::Value::undefined();
-    }
-    (void)set.callWithThis(runtime, map, key, value);
-  }
-  if (!reader.endContainer()) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  return jsi::Value(std::move(map));
-}
-
-jsi::Value WorkletsCodec::readSet(RuntimeContext& context,
-                                  FrameReader& reader,
-                                  uint32_t depth,
-                                  bool& ok) {
-  jsi::Runtime& runtime = *context.runtime;
-  uint32_t entries = 0;
-  if (!reader.readContainerCount(entries)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "Set");
-  jsi::Object setObject =
-      constructor.callAsConstructor(runtime, jsi::Value::undefined()).getObject(runtime);
-  const jsi::Function add = setObject.getPropertyAsFunction(runtime, "add");
-  for (uint32_t index = 0; index < entries; ++index) {
-    jsi::Value element = readValue(context, reader, depth + 1, ok);
-    if (!ok) {
-      return jsi::Value::undefined();
-    }
-    (void)add.callWithThis(runtime, setObject, element);
-  }
-  if (!reader.endContainer()) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  return jsi::Value(std::move(setObject));
-}
-
-jsi::Value WorkletsCodec::readRegExp(RuntimeContext& context, FrameReader& reader, bool& ok) {
-  jsi::Runtime& runtime = *context.runtime;
-  std::string_view pattern;
-  std::string_view flags;
-  if (!reader.readRegExp(pattern, flags)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "RegExp");
-  return constructor.callAsConstructor(
-      runtime, jsi::String::createFromUtf8(runtime, std::string(pattern)),
-      jsi::String::createFromUtf8(runtime, std::string(flags)));
-}
-
-jsi::Value WorkletsCodec::readError(RuntimeContext& context, FrameReader& reader, bool& ok) {
-  jsi::Runtime& runtime = *context.runtime;
-  std::string_view name;
-  std::string_view message;
-  std::string_view stack;
-  if (!reader.readError(name, message, stack)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  const jsi::Function constructor = runtime.global().getPropertyAsFunction(runtime, "Error");
-  jsi::Object error =
-      constructor
-          .callAsConstructor(runtime,
-                             jsi::String::createFromUtf8(runtime, std::string(message)))
-          .getObject(runtime);
-  if (!name.empty()) {
-    error.setProperty(runtime, "name", jsi::String::createFromUtf8(runtime, std::string(name)));
-  }
-  if (!stack.empty()) {
-    error.setProperty(runtime, "stack", jsi::String::createFromUtf8(runtime, std::string(stack)));
-  }
-  return jsi::Value(std::move(error));
-}
-
-jsi::Value WorkletsCodec::readReference(RuntimeContext& context, FrameReader& reader, bool& ok) {
-  uint32_t slot = 0;
-  uint32_t generation = 0;
-  uint8_t kind = 0;
-  if (!reader.readHandleRef(slot, generation, kind)) {
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  RW_ASSERT(kind < kSerializableKindCount);
-  const std::shared_ptr<NativeSerializable> serializable =
-      host_.lookupSerializable(slot, generation);
-  if (serializable == nullptr) {
-    // A reference whose payload was dropped must not turn into `undefined`
-    // silently: the caller reports it.
-    android::logWarn("readReference: stale handle slot=%u gen=%u kind=%u", slot, generation, kind);
-    ok = false;
-    return jsi::Value::undefined();
-  }
-  return host_.materializeSerializable(context, serializable);
-}
-
 jsi::Value WorkletsCodec::decode(RuntimeContext& context, const Frame& frame, bool& ok) {
   reanimated_core::assertNoCoreLockHeldForJsi();
   RW_ASSERT(context.runtime != nullptr);
-  ok = true;
-  FrameReader reader(frame);
-  jsi::Value value = readValue(context, reader, 0, ok);
-  if (!ok) {
-    return jsi::Value::undefined();
-  }
-  if (!reader.atEnd() || reader.depth() != 0) {
+  if (frame.empty()) {
     ok = false;
     return jsi::Value::undefined();
   }
-  return value;
+  ok = true;
+  return decodeValue(context, frame.root(), 0, ok);
 }
 
 }  // namespace rnw

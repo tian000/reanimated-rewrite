@@ -844,18 +844,15 @@ void gateResendSharedGraph() {
 // out generation-checked shareable handles and never leaks a raw runtime.
 void checkStableApiShim(GuardedRuntime& guarded) {
   stable::StableApi api(guarded);
-  FrameWriter writer;
-  RW_ASSERT(writer.writeNumber(7.0));
-  std::optional<Frame> frame = writer.finish();
-  RW_ASSERT(frame.has_value());
-  auto cell = ShareableCell::create(std::make_shared<const Frame>(*frame));
+  const Frame frame = Frame::fromNumber(7.0);
+  auto cell = ShareableCell::create(std::make_shared<const Frame>(frame));
 
   const stable::ShareableHandle handle = api.registerShareable(cell);
   RW_ASSERT(handle.valid());
   RW_ASSERT(api.liveShareables() == 1);
   const std::shared_ptr<const Frame> readBack = api.readFrame(handle);
   RW_ASSERT(readBack != nullptr);
-  RW_ASSERT(readBack->size() == frame->size());
+  RW_ASSERT(readBack->size() == frame.size());
 
   const stable::Status status = api.runOnUIRuntime([](jsi::Runtime& runtime) {
     runtime.global().setProperty(runtime, "__stable_shim", jsi::Value(1.0));

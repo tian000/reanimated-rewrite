@@ -1,26 +1,28 @@
 #pragma once
 
-// Immutable flat contiguous binary Frame codec (P2, P3, P4).
+// Immutable native value graph (P2, P3, P4).
 //
-// A Frame is the only representation a value takes when it crosses a runtime
-// boundary: one contiguous little-endian byte stream that is immutable once
-// published. Encoding appends into a single reusable buffer (no per-node heap
-// allocation, one allocation per published frame); decoding is a bounded pull
-// walk with no recursion and no allocation at all.
+// A `Frame` is the immutable C++ value tree that crosses runtime boundaries:
+// once constructed and wrapped in `std::shared_ptr<const Frame>`, it holds no
+// JSI handles and no mutable state, so any runtime can read it concurrently
+// with zero locks and zero resend allocation.
 //
 // This header is JSI-free on purpose: the `reanimated_core` static library never
 // includes <jsi/jsi.h>. The jsi::Value <-> Frame bridge lives in
 // Frame/JsiFrameBridge.h, which is header-only and only included by JSI-aware
 // targets (host gates, iOS, Android).
 //
-// Every bound is checked on both sides (paired assertions, P2): the writer
-// refuses to emit an out-of-bounds frame and the reader/validator refuses to
-// accept one.
+// Every bound in FrameLimits.h is checked on construction and re-verified by
+// FrameValidator::validate (paired assertions, P2).
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "reanimated_core/Assert.h"
@@ -28,7 +30,7 @@
 
 namespace reanimated_core {
 
-// Wire tag of one value. The numeric value is the on-wire byte: never renumber.
+// Kind tag of one immutable native value node.
 enum class FrameTag : uint8_t {
   Undefined = 0,
   Null = 1,
@@ -53,7 +55,7 @@ inline constexpr uint8_t kFrameTagCount = 17;
 
 [[nodiscard]] const char* frameTagName(FrameTag tag) noexcept;
 
-// Why an encode/decode stopped. `Ok` is the only success value.
+// Why an encode/validate stopped. `Ok` is the only success value.
 enum class FrameStatus : uint8_t {
   Ok = 0,
   DepthExceeded,
@@ -71,7 +73,7 @@ enum class FrameStatus : uint8_t {
 
 [[nodiscard]] const char* frameStatusName(FrameStatus status) noexcept;
 
-// Element type of a TypedArray payload. Never renumber: it is the wire byte.
+// Element type of a TypedArray payload.
 enum class FrameTypedArrayKind : uint8_t {
   Int8 = 0,
   Uint8 = 1,
@@ -89,7 +91,7 @@ inline constexpr uint8_t kFrameTypedArrayKindCount = 10;
 
 [[nodiscard]] uint32_t frameTypedArrayElementBytes(FrameTypedArrayKind kind) noexcept;
 
-// Counters computed while encoding and re-derived by the validator on decode.
+// Counters computed when sealing a Frame and re-derived by FrameValidator.
 struct FrameStats {
   uint32_t nodeCount{0};
   uint32_t maxDepth{0};
@@ -100,12 +102,144 @@ struct FrameStats {
   size_t payloadBytes{0};
 };
 
-// An immutable encoded frame. Only const access is exposed; construction goes
-// through FrameWriter so the header is always well formed.
+struct FrameProperty;
+struct FrameMapEntry;
+struct FrameArrayData;
+struct FrameObjectData;
+struct FrameMapData;
+
+// One immutable native value node. No JSI pointers; plain C++ value semantics
+// with immutable shared container payloads.
+struct FrameValue {
+  using Property = FrameProperty;
+  using MapEntry = FrameMapEntry;
+  struct TypedArray {
+    FrameTypedArrayKind kind{FrameTypedArrayKind::Uint8};
+    std::vector<uint8_t> bytes;
+  };
+  struct RegExp {
+    std::string pattern;
+    std::string flags;
+  };
+  struct Error {
+    std::string name;
+    std::string message;
+    std::string stack;
+  };
+  struct WorkletClosureRef {
+    uint64_t workletHash{0};
+    uint64_t scopeId{0};
+  };
+  struct RemoteFunctionRef {
+    uint64_t remoteId{0};
+    uint32_t flags{0};
+  };
+  struct HandleRef {
+    uint32_t slot{0};
+    uint32_t generation{0};
+    uint8_t handleKind{0};
+  };
+
+  using Payload =
+      std::variant<std::monostate, double, std::string, std::shared_ptr<const FrameArrayData>,
+                   std::shared_ptr<const FrameObjectData>, std::shared_ptr<const FrameMapData>,
+                   std::vector<uint8_t>, TypedArray, RegExp, Error, WorkletClosureRef,
+                   RemoteFunctionRef, HandleRef>;
+
+  FrameTag tag{FrameTag::Undefined};
+  Payload payload{std::monostate{}};
+
+  [[nodiscard]] static FrameValue makeUndefined() noexcept {
+    return FrameValue{FrameTag::Undefined, std::monostate{}};
+  }
+  [[nodiscard]] static FrameValue makeNull() noexcept {
+    return FrameValue{FrameTag::Null, std::monostate{}};
+  }
+  [[nodiscard]] static FrameValue makeBool(bool value) noexcept {
+    return FrameValue{value ? FrameTag::True : FrameTag::False, std::monostate{}};
+  }
+  [[nodiscard]] static FrameValue makeNumber(double value) noexcept {
+    return FrameValue{FrameTag::Number, value};
+  }
+  [[nodiscard]] static FrameValue makeString(std::string utf8) noexcept {
+    return FrameValue{FrameTag::String, std::move(utf8)};
+  }
+  [[nodiscard]] static FrameValue makeArray(std::vector<FrameValue> items);
+  [[nodiscard]] static FrameValue makeObject(std::vector<FrameProperty> props);
+  [[nodiscard]] static FrameValue makeArrayBuffer(std::vector<uint8_t> bytes) noexcept {
+    return FrameValue{FrameTag::ArrayBuffer, std::move(bytes)};
+  }
+  [[nodiscard]] static FrameValue makeTypedArray(FrameTypedArrayKind kind,
+                                                 std::vector<uint8_t> bytes) noexcept {
+    return FrameValue{FrameTag::TypedArray, TypedArray{kind, std::move(bytes)}};
+  }
+  [[nodiscard]] static FrameValue makeMap(std::vector<FrameMapEntry> entries);
+  [[nodiscard]] static FrameValue makeSet(std::vector<FrameValue> items);
+  [[nodiscard]] static FrameValue makeRegExp(std::string pattern, std::string flags) noexcept {
+    return FrameValue{FrameTag::RegExp, RegExp{std::move(pattern), std::move(flags)}};
+  }
+  [[nodiscard]] static FrameValue makeError(std::string name, std::string message,
+                                            std::string stack) noexcept {
+    return FrameValue{FrameTag::Error, Error{std::move(name), std::move(message), std::move(stack)}};
+  }
+  [[nodiscard]] static FrameValue makeWorkletClosureRef(uint64_t workletHash,
+                                                        uint64_t scopeId) noexcept {
+    return FrameValue{FrameTag::WorkletClosureRef, WorkletClosureRef{workletHash, scopeId}};
+  }
+  [[nodiscard]] static FrameValue makeRemoteFunctionRef(uint64_t remoteId,
+                                                        uint32_t flags) noexcept {
+    return FrameValue{FrameTag::RemoteFunctionRef, RemoteFunctionRef{remoteId, flags}};
+  }
+  [[nodiscard]] static FrameValue makeHandleRef(uint32_t slot, uint32_t generation,
+                                                uint8_t handleKind) noexcept {
+    return FrameValue{FrameTag::HandleRef, HandleRef{slot, generation, handleKind}};
+  }
+};
+
+struct FrameProperty {
+  std::string key;
+  FrameValue value;
+};
+
+struct FrameMapEntry {
+  FrameValue key;
+  FrameValue value;
+};
+
+struct FrameArrayData {
+  std::vector<FrameValue> items;
+};
+
+struct FrameObjectData {
+  std::vector<FrameProperty> props;
+};
+
+struct FrameMapData {
+  std::vector<FrameMapEntry> entries;
+};
+
+inline FrameValue FrameValue::makeArray(std::vector<FrameValue> items) {
+  return FrameValue{FrameTag::Array, std::make_shared<const FrameArrayData>(
+                                         FrameArrayData{std::move(items)})};
+}
+inline FrameValue FrameValue::makeObject(std::vector<FrameProperty> props) {
+  return FrameValue{FrameTag::Object, std::make_shared<const FrameObjectData>(
+                                          FrameObjectData{std::move(props)})};
+}
+inline FrameValue FrameValue::makeMap(std::vector<FrameMapEntry> entries) {
+  return FrameValue{FrameTag::Map,
+                    std::make_shared<const FrameMapData>(FrameMapData{std::move(entries)})};
+}
+inline FrameValue FrameValue::makeSet(std::vector<FrameValue> items) {
+  return FrameValue{FrameTag::Set, std::make_shared<const FrameArrayData>(
+                                       FrameArrayData{std::move(items)})};
+}
+
+// An immutable sealed native value tree. Only const access is exposed.
 class Frame {
  public:
   Frame() = default;
-  Frame(std::vector<uint8_t> bytes, const FrameStats& stats);
+  Frame(FrameValue root, const FrameStats& stats) noexcept;
 
   Frame(const Frame&) = default;
   Frame(Frame&&) noexcept = default;
@@ -113,168 +247,35 @@ class Frame {
   Frame& operator=(Frame&&) noexcept = default;
   ~Frame() = default;
 
-  [[nodiscard]] const uint8_t* data() const noexcept { return bytes_.data(); }
-  [[nodiscard]] size_t size() const noexcept { return bytes_.size(); }
-  [[nodiscard]] bool empty() const noexcept { return bytes_.empty(); }
+  // Validates `root` against FrameLimits and seals it into an immutable Frame.
+  [[nodiscard]] static std::optional<Frame> create(FrameValue root,
+                                                   FrameStatus* statusOut = nullptr);
+
+  // Fast-path scalar constructors (never fail for bounded scalars).
+  [[nodiscard]] static Frame fromUndefined() noexcept;
+  [[nodiscard]] static Frame fromNull() noexcept;
+  [[nodiscard]] static Frame fromBool(bool value) noexcept;
+  [[nodiscard]] static Frame fromNumber(double value) noexcept;
+  [[nodiscard]] static std::optional<Frame> fromString(std::string utf8);
+
+  [[nodiscard]] const FrameValue& root() const noexcept { return root_; }
+  [[nodiscard]] FrameTag tag() const noexcept { return root_.tag; }
+  [[nodiscard]] size_t size() const noexcept { return stats_.payloadBytes; }
+  [[nodiscard]] bool empty() const noexcept { return !sealed_; }
   [[nodiscard]] const FrameStats& stats() const noexcept { return stats_; }
-  [[nodiscard]] std::string_view bytes() const noexcept {
-    return std::string_view(reinterpret_cast<const char*>(bytes_.data()), bytes_.size());
-  }
 
  private:
-  std::vector<uint8_t> bytes_;
+  FrameValue root_{};
   FrameStats stats_{};
+  bool sealed_{false};
 };
 
-// Append-only encoder into one contiguous buffer.
-//
-// Usage:
-//   FrameWriter writer;
-//   writer.beginObject(identity, 2);
-//   writer.writePropertyName("x"); writer.writeNumber(1.0);
-//   writer.writePropertyName("y"); writer.beginArray(0, 1); writer.writeNull(); writer.endContainer();
-//   writer.endContainer();
-//   std::optional<Frame> frame = writer.finish();
-//
-// `identity` is an opaque native identity of a container (a HostObject pointer,
-// an ArrayBuffer data pointer, a worklet hash ...). Passing a non-zero identity
-// enables cycle detection for that container; passing 0 disables it and leaves
-// the depth bound as the only guard. A repeated identity on the current encode
-// path is reported as FrameStatus::Cycle instead of recursing.
-class FrameWriter {
- public:
-  explicit FrameWriter(size_t reserveBytes = kFrameInitialBytes);
-  FrameWriter(const FrameWriter&) = delete;
-  FrameWriter& operator=(const FrameWriter&) = delete;
-  ~FrameWriter() = default;
-
-  // Reuse the buffer across frames (desktop/large-data-tick-churn): keeps the
-  // capacity and resets every counter.
-  void reset() noexcept;
-
-  [[nodiscard]] bool writeUndefined();
-  [[nodiscard]] bool writeNull();
-  [[nodiscard]] bool writeBool(bool value);
-  [[nodiscard]] bool writeNumber(double value);
-  [[nodiscard]] bool writeString(std::string_view utf8);
-
-  [[nodiscard]] bool beginArray(uint64_t identity, uint32_t count);
-  [[nodiscard]] bool beginObject(uint64_t identity, uint32_t count);
-  [[nodiscard]] bool beginMap(uint64_t identity, uint32_t entryCount);
-  [[nodiscard]] bool beginSet(uint64_t identity, uint32_t count);
-
-  // Only valid inside an Object, exactly once before each of its values.
-  [[nodiscard]] bool writePropertyName(std::string_view utf8);
-
-  [[nodiscard]] bool writeArrayBuffer(uint64_t identity, std::string_view bytes);
-  [[nodiscard]] bool writeTypedArray(FrameTypedArrayKind kind, uint64_t identity,
-                                     std::string_view bytes);
-  [[nodiscard]] bool writeRegExp(std::string_view pattern, std::string_view flags);
-  [[nodiscard]] bool writeError(std::string_view name, std::string_view message,
-                                std::string_view stack);
-
-  [[nodiscard]] bool writeWorkletClosureRef(uint64_t workletHash, uint64_t scopeId);
-  [[nodiscard]] bool writeRemoteFunctionRef(uint64_t remoteId, uint32_t flags);
-  [[nodiscard]] bool writeHandleRef(uint32_t slot, uint32_t generation, uint8_t handleKind);
-
-  // Closes the innermost container, asserting its declared entry count was
-  // written exactly once.
-  [[nodiscard]] bool endContainer();
-
-  // Publishes the frame (one allocation). Returns nullopt when the writer is in
-  // an error state or the frame is structurally incomplete.
-  [[nodiscard]] std::optional<Frame> finish();
-
-  [[nodiscard]] FrameStatus status() const noexcept { return status_; }
-  [[nodiscard]] uint32_t nodeCount() const noexcept { return stats_.nodeCount; }
-  [[nodiscard]] uint32_t depth() const noexcept { return depth_; }
-  [[nodiscard]] size_t bytesWritten() const noexcept { return bytes_.size(); }
-  [[nodiscard]] uint64_t cycleDetections() const noexcept { return cycles_; }
-
- private:
-  struct WriterFrame {
-    FrameTag tag{FrameTag::Array};
-    uint32_t declaredCount{0};
-    uint32_t writtenCount{0};
-    uint64_t identity{0};
-    bool expectsName{false};
-  };
-
-  [[nodiscard]] bool fail(FrameStatus reason) noexcept;
-  [[nodiscard]] bool ensureCapacity(size_t extraBytes);
-  [[nodiscard]] bool noteValueStart();
-  [[nodiscard]] bool beginContainer(FrameTag tag, uint64_t identity, uint32_t wireCount,
-                                    uint32_t valueQuota);
-  [[nodiscard]] bool identityOnPath(uint64_t identity) const noexcept;
-
-  std::vector<uint8_t> bytes_;
-  WriterFrame stack_[kFrameMaxDepth];
-  FrameStats stats_{};
-  FrameStatus status_{FrameStatus::Ok};
-  uint32_t depth_{0};
-  bool rootWritten_{false};
-  uint64_t cycles_{0};
-};
-
-// Bounded pull decoder over one immutable Frame. Every read validates bounds and
-// the nesting depth; `status()` reports the first violation.
-class FrameReader {
- public:
-  explicit FrameReader(const Frame& frame) noexcept;
-
-  FrameReader(const FrameReader&) = delete;
-  FrameReader& operator=(const FrameReader&) = delete;
-  ~FrameReader() = default;
-
-  // Consumes the tag byte of the next value.
-  [[nodiscard]] bool next(FrameTag& tag);
-
-  [[nodiscard]] bool readNumber(double& value);
-  [[nodiscard]] bool readString(std::string_view& value);
-
-  // Container entry count (Map returns its entry count; the wire carries
-  // 2 * entryCount values).
-  [[nodiscard]] bool readContainerCount(uint32_t& count);
-  [[nodiscard]] bool readPropertyName(std::string_view& key);
-  [[nodiscard]] bool endContainer();
-
-  [[nodiscard]] bool readBlob(std::string_view& bytes);
-  [[nodiscard]] bool readTypedArray(FrameTypedArrayKind& kind, std::string_view& bytes);
-  [[nodiscard]] bool readRegExp(std::string_view& pattern, std::string_view& flags);
-  [[nodiscard]] bool readError(std::string_view& name, std::string_view& message,
-                              std::string_view& stack);
-  [[nodiscard]] bool readWorkletClosureRef(uint64_t& workletHash, uint64_t& scopeId);
-  [[nodiscard]] bool readRemoteFunctionRef(uint64_t& remoteId, uint32_t& flags);
-  [[nodiscard]] bool readHandleRef(uint32_t& slot, uint32_t& generation, uint8_t& handleKind);
-
-  [[nodiscard]] bool atEnd() const noexcept { return offset_ >= size_; }
-  [[nodiscard]] size_t offset() const noexcept { return offset_; }
-  [[nodiscard]] uint32_t depth() const noexcept { return depth_; }
-  [[nodiscard]] uint32_t nodeCount() const noexcept { return nodes_; }
-  [[nodiscard]] FrameStatus status() const noexcept { return status_; }
-
- private:
-  [[nodiscard]] bool fail(FrameStatus reason) noexcept;
-  [[nodiscard]] bool readByte(uint8_t& value);
-  [[nodiscard]] bool readU32(uint32_t& value);
-  [[nodiscard]] bool readU64(uint64_t& value);
-  [[nodiscard]] bool readLengthPrefixed(size_t maxBytes, std::string_view& value);
-
-  const uint8_t* data_{nullptr};
-  size_t size_{0};
-  size_t offset_{0};
-  uint32_t depth_{0};
-  uint32_t nodes_{0};
-  FrameStatus status_{FrameStatus::Ok};
-};
-
-// Full structural validation: header, bounds, nesting, declared entry counts,
-// no trailing bytes. Re-derives FrameStats so the encode side and the decode
-// side are paired assertions over the same invariants.
+// Walks an immutable Frame tree and checks every FrameLimits bound.
 class FrameValidator {
  public:
-  // Returns FrameStatus::Ok and leaves `stats` (when given) populated.
   [[nodiscard]] static FrameStatus validate(const Frame& frame, FrameStats* stats = nullptr);
+  [[nodiscard]] static FrameStatus validateValue(const FrameValue& root,
+                                                 FrameStats* stats = nullptr);
 };
 
-} // namespace reanimated_core
+}  // namespace reanimated_core

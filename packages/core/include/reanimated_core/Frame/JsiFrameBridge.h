@@ -1,34 +1,25 @@
 #pragma once
 
-// jsi::Value <-> immutable Frame bridge (P2, P3, P4, P5).
+// jsi::Value <-> immutable native Frame bridge (P2, P3, P4, P5).
 //
 // Header-only and JSI-aware on purpose: the `reanimated_core` static library
 // stays free of <jsi/jsi.h>, so the desktop DST runner and every non-JSI target
 // keep compiling without Hermes headers. Only JSI-capable targets include this.
 //
-// What lives here:
-//   * encode/decode between jsi::Value and the immutable Frame codec;
-//   * native reference HostObjects (worklet closure refs, remote function refs,
-//     handle refs, external-memory payloads) that report their retained bytes to
-//     Hermes through setExternalMemoryPressure (P2), so native payloads are
-//     reclaimed under memory pressure without a manual gc();
-//   * a bounded, per-runtime PropNameID cache that returns PropNameID *by value*
-//     (never a reference into a map that can rehash);
-//   * an encode-once shared-graph cache (FrameStore) so resending a captured
-//     worklet graph hands back the same immutable Frame instead of rebuilding it
-//     (gate desktop/resend-shared-graph).
-//
-// Threading: every cache here belongs to the runtime owner. The bridge must only
-// be entered while the caller already owns the guarded runtime
-// (JsiGuardedRuntime::Access or StableApi::runOnUIRuntime), and it asserts that no
-// core lock is held on entry. The only internally locked structure is FrameStore,
-// and it never holds its lock across an encoder that may touch JSI (P5).
+// Values stay as direct immutable C++ `FrameValue` trees (no binary wire
+// encoding or arena byte-packing), while preserving:
+//   * bounded depth, node count, container count, string/blob size, and cycle detection;
+//   * native reference HostObjects reporting external memory pressure to Hermes (P2);
+//   * a bounded per-runtime PropNameID LRU cache returning PropNameID by value;
+//   * an encode-once shared-graph cache (`FrameStore`) handing back the same
+//     `std::shared_ptr<const Frame>` on resend (0 B extra allocation).
 
 #include <jsi/jsi.h>
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -79,8 +70,6 @@ class BridgeRefHostObject : public facebook::jsi::HostObject {
   [[nodiscard]] virtual size_t retainedBytes() const noexcept = 0;
 };
 
-// A worklet closure reference: the compiled code lives in the WorkletRegistry; a
-// Frame only carries the identity.
 class WorkletClosureRef final : public BridgeRefHostObject {
  public:
   WorkletClosureRef(uint64_t workletHash, uint64_t scopeId) noexcept
@@ -100,7 +89,6 @@ class WorkletClosureRef final : public BridgeRefHostObject {
   uint64_t scopeId_{0};
 };
 
-// A remote function reference (a function owned by another runtime).
 class RemoteFunctionRef final : public BridgeRefHostObject {
  public:
   RemoteFunctionRef(uint64_t remoteId, uint32_t flags) noexcept
@@ -120,7 +108,6 @@ class RemoteFunctionRef final : public BridgeRefHostObject {
   uint32_t flags_{0};
 };
 
-// A generation-checked core handle (mapper, shared value, host object ...).
 class HandleRef final : public BridgeRefHostObject {
  public:
   HandleRef(uint32_t slot, uint32_t generation, uint8_t handleKind) noexcept
@@ -138,10 +125,6 @@ class HandleRef final : public BridgeRefHostObject {
   uint8_t handleKind_{0};
 };
 
-// A native payload whose bytes are not on the JS heap (a decoded blob, a shader,
-// a captured buffer). Reporting its bytes through setExternalMemoryPressure is
-// what makes Hermes reclaim it under pressure without the app calling gc()
-// (gate desktop/external-memory-pressure, P2).
 class ExternalMemoryRef final : public BridgeRefHostObject {
  public:
   explicit ExternalMemoryRef(size_t retainedBytes) noexcept : bytes_(retainedBytes) {
@@ -151,8 +134,6 @@ class ExternalMemoryRef final : public BridgeRefHostObject {
     liveInstances_.fetch_sub(1, std::memory_order_acq_rel);
   }
 
-  // Process-wide count of live native payloads. Gates use it to prove the native
-  // memory was actually released, not merely unreported (P2, P4).
   [[nodiscard]] static uint64_t liveInstances() noexcept {
     return liveInstances_.load(std::memory_order_acquire);
   }
@@ -172,21 +153,22 @@ class ExternalMemoryRef final : public BridgeRefHostObject {
   static inline std::atomic<uint64_t> liveInstances_{0};
 };
 
-// MutableBuffer that owns a copy of a Frame's blob payload, so a decoded
-// ArrayBuffer/TypedArray never aliases the immutable frame storage.
 class FrameByteBuffer final : public facebook::jsi::MutableBuffer {
  public:
-  explicit FrameByteBuffer(std::string_view bytes) : bytes_(bytes) {}
+  explicit FrameByteBuffer(const std::vector<uint8_t>& bytes) : bytes_(bytes) {}
+  explicit FrameByteBuffer(std::string_view bytes)
+      : bytes_(reinterpret_cast<const uint8_t*>(bytes.data()),
+               reinterpret_cast<const uint8_t*>(bytes.data()) + bytes.size()) {}
   ~FrameByteBuffer() override = default;
 
   FrameByteBuffer(const FrameByteBuffer&) = delete;
   FrameByteBuffer& operator=(const FrameByteBuffer&) = delete;
 
   [[nodiscard]] size_t size() const override { return bytes_.size(); }
-  [[nodiscard]] uint8_t* data() override { return reinterpret_cast<uint8_t*>(bytes_.data()); }
+  [[nodiscard]] uint8_t* data() override { return bytes_.data(); }
 
  private:
-  std::string bytes_;
+  std::vector<uint8_t> bytes_;
 };
 
 [[nodiscard]] inline const char* typedArrayKindName(FrameTypedArrayKind kind) noexcept {
@@ -243,7 +225,7 @@ class FrameByteBuffer final : public facebook::jsi::MutableBuffer {
   return true;
 }
 
-// The bridge itself: one instance per runtime owner. Call `reset()` before the
+// Per-runtime JSI <-> immutable native Frame bridge. Call `reset()` before the
 // runtime is destroyed (P4).
 class JsiFrameBridge {
  public:
@@ -266,36 +248,33 @@ class JsiFrameBridge {
   JsiFrameBridge& operator=(const JsiFrameBridge&) = delete;
   ~JsiFrameBridge() = default;
 
-  // Encodes one value into an immutable Frame. Returns nullopt (and counts the
-  // rejection) for values a Frame cannot represent: symbols, bigints, and plain
-  // JS functions. Nothing is silently dropped.
   std::optional<Frame> encode(facebook::jsi::Runtime& runtime,
                               const facebook::jsi::Value& value) {
     assertNoCoreLockHeldForJsi();
-    // One reusable staging buffer per bridge: encoding appends into one
-    // contiguous arena instead of allocating per node (or per frame).
-    writer_.reset();
-    if (!encodeValue(runtime, value, writer_, 0)) {
+    EncodeBudget budget;
+    std::optional<FrameValue> root = encodeValue(runtime, value, budget, 0);
+    if (!root.has_value()) {
       encodesRejected_ += 1;
       return std::nullopt;
     }
-    std::optional<Frame> frame = writer_.finish();
+    std::optional<Frame> frame = Frame::create(std::move(*root));
     if (!frame.has_value()) {
       encodesRejected_ += 1;
       return std::nullopt;
     }
-    // Paired assertion: what we emit must pass decode-side validation.
     RW_ASSERT(FrameValidator::validate(*frame) == FrameStatus::Ok);
     encodes_ += 1;
     return frame;
   }
 
-  // Decodes a Frame into a fresh value in `runtime`.
   std::optional<facebook::jsi::Value> decode(facebook::jsi::Runtime& runtime, const Frame& frame) {
     assertNoCoreLockHeldForJsi();
-    FrameReader reader(frame);
-    std::optional<facebook::jsi::Value> value = decodeValue(runtime, reader, 0);
-    if (!value.has_value() || !reader.atEnd() || reader.depth() != 0) {
+    if (frame.empty()) {
+      decodesRejected_ += 1;
+      return std::nullopt;
+    }
+    std::optional<facebook::jsi::Value> value = decodeValue(runtime, frame.root(), 0);
+    if (!value.has_value()) {
       decodesRejected_ += 1;
       return std::nullopt;
     }
@@ -303,8 +282,6 @@ class JsiFrameBridge {
     return value;
   }
 
-  // Encode once, resend forever: the same immutable Frame comes back for the
-  // same native graph key (gate desktop/resend-shared-graph).
   std::shared_ptr<const Frame> encodeShared(facebook::jsi::Runtime& runtime, uint64_t graphKey,
                                             const facebook::jsi::Value& value) {
     assertNoCoreLockHeldForJsi();
@@ -313,7 +290,6 @@ class JsiFrameBridge {
       return nullptr;
     }
     return sharedStore_.getOrEncode(graphKey, [this, &runtime, &value]() {
-      // No FrameStore lock is held here: encoding may touch JSI (P5).
       std::optional<Frame> encoded = encode(runtime, value);
       if (!encoded.has_value()) {
         return std::shared_ptr<const Frame>();
@@ -322,7 +298,6 @@ class JsiFrameBridge {
     });
   }
 
-  // Bounded PropNameID cache; returns by value (a clone), never a reference.
   facebook::jsi::PropNameID propNameId(facebook::jsi::Runtime& runtime, std::string_view name) {
     assertNoCoreLockHeldForJsi();
     const auto found = propIndex_.find(name);
@@ -347,7 +322,6 @@ class JsiFrameBridge {
     }
     if (slot == kKeySlotNone) {
       propRejected_ += 1;
-      // Unbounded caching is never allowed: create an uncached PropNameID.
       return facebook::jsi::PropNameID::forUtf8(runtime, std::string(name));
     }
     RW_ASSERT(slot < maxPropEntries_);
@@ -362,8 +336,6 @@ class JsiFrameBridge {
     return facebook::jsi::PropNameID(runtime, *entry.id);
   }
 
-  // Per-runtime caches MUST be cleared while the runtime is still alive (P4):
-  // destroys every cached PropNameID and drops every cached shared graph.
   void reset() noexcept {
     assertNoCoreLockHeldForJsi();
     for (PropEntry& entry : propEntries_) {
@@ -404,6 +376,42 @@ class JsiFrameBridge {
     std::string name;
     uint32_t prev{kKeySlotNone};
     uint32_t next{kKeySlotNone};
+  };
+
+  struct EncodeBudget {
+    uint32_t nodes{0};
+    uint32_t containers{0};
+    std::vector<uint64_t> activeIdentities;
+
+    bool enterNode(uint32_t depth) noexcept {
+      if (depth > kFrameMaxDepth || nodes >= kFrameMaxNodes) {
+        return false;
+      }
+      nodes += 1;
+      return true;
+    }
+
+    bool enterContainer(uint64_t identity) {
+      if (containers >= kFrameMaxNodes) {
+        return false;
+      }
+      if (identity != 0) {
+        for (uint64_t active : activeIdentities) {
+          if (active == identity) {
+            return false;
+          }
+        }
+        activeIdentities.push_back(identity);
+      }
+      containers += 1;
+      return true;
+    }
+
+    void leaveContainer(uint64_t identity) noexcept {
+      if (identity != 0 && !activeIdentities.empty()) {
+        activeIdentities.pop_back();
+      }
+    }
   };
 
   void linkPropFront(uint32_t slot) {
@@ -452,8 +460,6 @@ class JsiFrameBridge {
     propEvictions_ += 1;
   }
 
-  // HostObjects and byte buffers have a stable native identity, which is what
-  // cycle detection and the shared graph cache key on.
   [[nodiscard]] static uint64_t objectIdentity(facebook::jsi::Runtime& runtime,
                                                const facebook::jsi::Object& object) {
     if (object.isHostObject(runtime)) {
@@ -467,9 +473,8 @@ class JsiFrameBridge {
     if (object.isTypedArray(runtime)) {
       facebook::jsi::TypedArray typed = object.asTypedArray(runtime);
       const facebook::jsi::ArrayBuffer buffer = typed.buffer(runtime);
-      const size_t offset = typed.byteOffset(runtime);
       return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(buffer.data(runtime))) +
-             static_cast<uint64_t>(offset);
+             static_cast<uint64_t>(typed.byteOffset(runtime));
     }
     return 0;
   }
@@ -506,13 +511,6 @@ class JsiFrameBridge {
     return result.asObject(runtime).asArray(runtime);
   }
 
-  [[nodiscard]] static facebook::jsi::Function globalFunction(facebook::jsi::Runtime& runtime,
-                                                              const char* name) {
-    return runtime.global().getPropertyAsFunction(runtime, name);
-  }
-
-  // P2/P4: every native reference handle tells Hermes how many native bytes it
-  // retains, so the payload is reclaimed under memory pressure without gc().
   [[nodiscard]] static facebook::jsi::Object createBridgeObject(
       facebook::jsi::Runtime& runtime, std::shared_ptr<BridgeRefHostObject> host) {
     RW_ASSERT(host != nullptr);
@@ -522,50 +520,341 @@ class JsiFrameBridge {
     return object;
   }
 
-  bool encodeValue(facebook::jsi::Runtime& runtime, const facebook::jsi::Value& value,
-                   FrameWriter& writer, uint32_t depth);
-  bool encodeObject(facebook::jsi::Runtime& runtime, const facebook::jsi::Object& object,
-                    FrameWriter& writer, uint32_t depth);
-  bool encodeArray(facebook::jsi::Runtime& runtime, const facebook::jsi::Object& object,
-                   uint64_t identity, FrameWriter& writer, uint32_t depth);
-  bool encodeTypedArray(facebook::jsi::Runtime& runtime, const facebook::jsi::Object& object,
-                        uint64_t identity, FrameWriter& writer);
-  bool encodeMap(facebook::jsi::Runtime& runtime, const facebook::jsi::Object& object,
-                 uint64_t identity, FrameWriter& writer, uint32_t depth);
-  bool encodeSet(facebook::jsi::Runtime& runtime, const facebook::jsi::Object& object,
-                 uint64_t identity, FrameWriter& writer, uint32_t depth);
-  bool encodePlainObject(facebook::jsi::Runtime& runtime, const facebook::jsi::Object& object,
-                         uint64_t identity, FrameWriter& writer, uint32_t depth);
-  bool encodeBridgeRef(const facebook::jsi::HostObject& host, FrameWriter& writer);
+  std::optional<FrameValue> encodeValue(facebook::jsi::Runtime& runtime,
+                                        const facebook::jsi::Value& value, EncodeBudget& budget,
+                                        uint32_t depth) {
+    if (!budget.enterNode(depth)) {
+      return std::nullopt;
+    }
+    if (value.isUndefined()) {
+      return FrameValue::makeUndefined();
+    }
+    if (value.isNull()) {
+      return FrameValue::makeNull();
+    }
+    if (value.isBool()) {
+      return FrameValue::makeBool(value.getBool());
+    }
+    if (value.isNumber()) {
+      return FrameValue::makeNumber(value.getNumber());
+    }
+    if (value.isString()) {
+      std::string utf8 = value.getString(runtime).utf8(runtime);
+      if (utf8.size() > kFrameMaxStringBytes) {
+        return std::nullopt;
+      }
+      return FrameValue::makeString(std::move(utf8));
+    }
+    if (value.isObject()) {
+      return encodeObject(runtime, value.getObject(runtime), budget, depth);
+    }
+    return std::nullopt;
+  }
+
+  std::optional<FrameValue> encodeObject(facebook::jsi::Runtime& runtime,
+                                         const facebook::jsi::Object& object, EncodeBudget& budget,
+                                         uint32_t depth) {
+    if (object.isFunction(runtime)) {
+      return std::nullopt;
+    }
+    if (object.isHostObject(runtime)) {
+      const std::shared_ptr<facebook::jsi::HostObject> host = object.getHostObject(runtime);
+      const auto* bridgeRef = dynamic_cast<const BridgeRefHostObject*>(host.get());
+      if (bridgeRef == nullptr) {
+        return std::nullopt;
+      }
+      switch (bridgeRef->refKind()) {
+        case BridgeRefKind::WorkletClosure: {
+          const auto* ref = static_cast<const WorkletClosureRef*>(bridgeRef);
+          return FrameValue::makeWorkletClosureRef(ref->workletHash(), ref->scopeId());
+        }
+        case BridgeRefKind::RemoteFunction: {
+          const auto* ref = static_cast<const RemoteFunctionRef*>(bridgeRef);
+          return FrameValue::makeRemoteFunctionRef(ref->remoteId(), ref->flags());
+        }
+        case BridgeRefKind::Handle: {
+          const auto* ref = static_cast<const HandleRef*>(bridgeRef);
+          return FrameValue::makeHandleRef(ref->slot(), ref->generation(), ref->handleKind());
+        }
+        case BridgeRefKind::ExternalMemory:
+          return std::nullopt;
+      }
+      RW_UNREACHABLE();
+    }
+    if (object.isArrayBuffer(runtime)) {
+      const facebook::jsi::ArrayBuffer buffer = object.getArrayBuffer(runtime);
+      const size_t size = buffer.size(runtime);
+      if (size > kFrameMaxBlobBytes) {
+        return std::nullopt;
+      }
+      const uint8_t* ptr = buffer.data(runtime);
+      return FrameValue::makeArrayBuffer(std::vector<uint8_t>(ptr, ptr + size));
+    }
+    if (object.isTypedArray(runtime)) {
+      const facebook::jsi::Value ctorVal = object.getProperty(runtime, "constructor");
+      if (!ctorVal.isObject()) {
+        return std::nullopt;
+      }
+      const std::string name = propertyAsString(runtime, ctorVal.asObject(runtime), "name");
+      FrameTypedArrayKind kind = FrameTypedArrayKind::Uint8;
+      if (!typedArrayKindFromName(name, kind)) {
+        return std::nullopt;
+      }
+      facebook::jsi::TypedArray typed = object.asTypedArray(runtime);
+      const facebook::jsi::ArrayBuffer buffer = typed.buffer(runtime);
+      const size_t offset = typed.byteOffset(runtime);
+      const size_t len = typed.byteLength(runtime);
+      if (len > kFrameMaxBlobBytes || offset + len > buffer.size(runtime)) {
+        return std::nullopt;
+      }
+      const uint8_t* ptr = buffer.data(runtime) + offset;
+      return FrameValue::makeTypedArray(kind, std::vector<uint8_t>(ptr, ptr + len));
+    }
+    const uint64_t identity = objectIdentity(runtime, object);
+    if (object.isArray(runtime)) {
+      if (!budget.enterContainer(identity)) {
+        return std::nullopt;
+      }
+      const facebook::jsi::Array array = object.getArray(runtime);
+      const size_t count = array.size(runtime);
+      std::vector<FrameValue> items;
+      items.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        std::optional<FrameValue> item =
+            encodeValue(runtime, array.getValueAtIndex(runtime, i), budget, depth + 1);
+        if (!item.has_value()) {
+          budget.leaveContainer(identity);
+          return std::nullopt;
+        }
+        items.push_back(std::move(*item));
+      }
+      budget.leaveContainer(identity);
+      return FrameValue::makeArray(std::move(items));
+    }
+    if (isInstanceOf(runtime, object, "RegExp")) {
+      return FrameValue::makeRegExp(propertyAsString(runtime, object, "source"),
+                                    propertyAsString(runtime, object, "flags"));
+    }
+    if (isInstanceOf(runtime, object, "Error")) {
+      return FrameValue::makeError(propertyAsString(runtime, object, "name"),
+                                   propertyAsString(runtime, object, "message"),
+                                   propertyAsString(runtime, object, "stack"));
+    }
+    if (isInstanceOf(runtime, object, "Map")) {
+      if (!budget.enterContainer(identity)) {
+        return std::nullopt;
+      }
+      const facebook::jsi::Array entries = arrayFrom(runtime, facebook::jsi::Value(runtime, object));
+      const size_t count = entries.size(runtime);
+      std::vector<FrameValue::MapEntry> out;
+      out.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        const facebook::jsi::Array pair =
+            entries.getValueAtIndex(runtime, i).asObject(runtime).asArray(runtime);
+        std::optional<FrameValue> k =
+            encodeValue(runtime, pair.getValueAtIndex(runtime, 0), budget, depth + 1);
+        std::optional<FrameValue> v =
+            encodeValue(runtime, pair.getValueAtIndex(runtime, 1), budget, depth + 1);
+        if (!k.has_value() || !v.has_value()) {
+          budget.leaveContainer(identity);
+          return std::nullopt;
+        }
+        out.push_back(FrameValue::MapEntry{std::move(*k), std::move(*v)});
+      }
+      budget.leaveContainer(identity);
+      return FrameValue::makeMap(std::move(out));
+    }
+    if (isInstanceOf(runtime, object, "Set")) {
+      if (!budget.enterContainer(identity)) {
+        return std::nullopt;
+      }
+      const facebook::jsi::Array items = arrayFrom(runtime, facebook::jsi::Value(runtime, object));
+      const size_t count = items.size(runtime);
+      std::vector<FrameValue> out;
+      out.reserve(count);
+      for (size_t i = 0; i < count; ++i) {
+        std::optional<FrameValue> item =
+            encodeValue(runtime, items.getValueAtIndex(runtime, i), budget, depth + 1);
+        if (!item.has_value()) {
+          budget.leaveContainer(identity);
+          return std::nullopt;
+        }
+        out.push_back(std::move(*item));
+      }
+      budget.leaveContainer(identity);
+      return FrameValue::makeSet(std::move(out));
+    }
+    if (!budget.enterContainer(identity)) {
+      return std::nullopt;
+    }
+    const facebook::jsi::Array names = object.getPropertyNames(runtime);
+    const size_t count = names.size(runtime);
+    std::vector<FrameValue::Property> props;
+    props.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      const facebook::jsi::Value nameVal = names.getValueAtIndex(runtime, i);
+      if (!nameVal.isString()) {
+        skippedSymbolKeys_ += 1;
+        continue;
+      }
+      std::string key = nameVal.getString(runtime).utf8(runtime);
+      if (key.size() > kFrameMaxStringBytes) {
+        budget.leaveContainer(identity);
+        return std::nullopt;
+      }
+      const facebook::jsi::PropNameID propId = propNameId(runtime, key);
+      std::optional<FrameValue> val =
+          encodeValue(runtime, object.getProperty(runtime, propId), budget, depth + 1);
+      if (!val.has_value()) {
+        budget.leaveContainer(identity);
+        return std::nullopt;
+      }
+      props.push_back(FrameValue::Property{std::move(key), std::move(*val)});
+    }
+    budget.leaveContainer(identity);
+    return FrameValue::makeObject(std::move(props));
+  }
 
   std::optional<facebook::jsi::Value> decodeValue(facebook::jsi::Runtime& runtime,
-                                                  FrameReader& reader, uint32_t depth);
-  std::optional<facebook::jsi::Value> decodeArray(facebook::jsi::Runtime& runtime,
-                                                  FrameReader& reader, uint32_t depth);
-  std::optional<facebook::jsi::Value> decodeObject(facebook::jsi::Runtime& runtime,
-                                                   FrameReader& reader, uint32_t depth);
-  std::optional<facebook::jsi::Value> decodeArrayBuffer(facebook::jsi::Runtime& runtime,
-                                                        FrameReader& reader);
-  std::optional<facebook::jsi::Value> decodeTypedArray(facebook::jsi::Runtime& runtime,
-                                                       FrameReader& reader);
-  std::optional<facebook::jsi::Value> decodeMap(facebook::jsi::Runtime& runtime,
-                                                FrameReader& reader, uint32_t depth);
-  std::optional<facebook::jsi::Value> decodeSet(facebook::jsi::Runtime& runtime,
-                                                FrameReader& reader, uint32_t depth);
-  std::optional<facebook::jsi::Value> decodeRegExp(facebook::jsi::Runtime& runtime,
-                                                   FrameReader& reader);
-  std::optional<facebook::jsi::Value> decodeError(facebook::jsi::Runtime& runtime,
-                                                  FrameReader& reader);
+                                                  const FrameValue& value, uint32_t depth) {
+    if (depth > kFrameMaxDepth) {
+      return std::nullopt;
+    }
+    switch (value.tag) {
+      case FrameTag::Undefined:
+        return facebook::jsi::Value::undefined();
+      case FrameTag::Null:
+        return facebook::jsi::Value::null();
+      case FrameTag::True:
+        return facebook::jsi::Value(true);
+      case FrameTag::False:
+        return facebook::jsi::Value(false);
+      case FrameTag::Number:
+        return facebook::jsi::Value(std::get<double>(value.payload));
+      case FrameTag::String:
+        return facebook::jsi::Value(
+            facebook::jsi::String::createFromUtf8(runtime, std::get<std::string>(value.payload)));
+      case FrameTag::Array: {
+        const auto& items = std::get<std::shared_ptr<const FrameArrayData>>(value.payload)->items;
+        facebook::jsi::Array array(runtime, items.size());
+        for (size_t i = 0; i < items.size(); ++i) {
+          std::optional<facebook::jsi::Value> item = decodeValue(runtime, items[i], depth + 1);
+          if (!item.has_value()) {
+            return std::nullopt;
+          }
+          array.setValueAtIndex(runtime, i, *item);
+        }
+        return facebook::jsi::Value(std::move(array));
+      }
+      case FrameTag::Object: {
+        const auto& props = std::get<std::shared_ptr<const FrameObjectData>>(value.payload)->props;
+        facebook::jsi::Object object(runtime);
+        for (const FrameValue::Property& prop : props) {
+          std::optional<facebook::jsi::Value> val = decodeValue(runtime, prop.value, depth + 1);
+          if (!val.has_value()) {
+            return std::nullopt;
+          }
+          object.setProperty(runtime, propNameId(runtime, prop.key), *val);
+        }
+        return facebook::jsi::Value(std::move(object));
+      }
+      case FrameTag::ArrayBuffer: {
+        const auto& bytes = std::get<std::vector<uint8_t>>(value.payload);
+        auto buffer = std::make_shared<FrameByteBuffer>(bytes);
+        return facebook::jsi::Value(facebook::jsi::ArrayBuffer(runtime, std::move(buffer)));
+      }
+      case FrameTag::TypedArray: {
+        const auto& typed = std::get<FrameValue::TypedArray>(value.payload);
+        auto buffer = std::make_shared<FrameByteBuffer>(typed.bytes);
+        facebook::jsi::ArrayBuffer ab(runtime, std::move(buffer));
+        const facebook::jsi::Function ctor =
+            runtime.global().getPropertyAsFunction(runtime, typedArrayKindName(typed.kind));
+        return ctor.callAsConstructor(runtime, std::move(ab));
+      }
+      case FrameTag::Map: {
+        const auto& entries = std::get<std::shared_ptr<const FrameMapData>>(value.payload)->entries;
+        const facebook::jsi::Function mapCtor =
+            runtime.global().getPropertyAsFunction(runtime, "Map");
+        facebook::jsi::Object mapObj = mapCtor.callAsConstructor(runtime).asObject(runtime);
+        const facebook::jsi::Function setFn = mapObj.getPropertyAsFunction(runtime, "set");
+        for (const FrameValue::MapEntry& entry : entries) {
+          std::optional<facebook::jsi::Value> k = decodeValue(runtime, entry.key, depth + 1);
+          std::optional<facebook::jsi::Value> v = decodeValue(runtime, entry.value, depth + 1);
+          if (!k.has_value() || !v.has_value()) {
+            return std::nullopt;
+          }
+          (void)setFn.callWithThis(runtime, mapObj, *k, *v);
+        }
+        return facebook::jsi::Value(std::move(mapObj));
+      }
+      case FrameTag::Set: {
+        const auto& items = std::get<std::shared_ptr<const FrameArrayData>>(value.payload)->items;
+        const facebook::jsi::Function setCtor =
+            runtime.global().getPropertyAsFunction(runtime, "Set");
+        facebook::jsi::Object setObj = setCtor.callAsConstructor(runtime).asObject(runtime);
+        const facebook::jsi::Function addFn = setObj.getPropertyAsFunction(runtime, "add");
+        for (const FrameValue& item : items) {
+          std::optional<facebook::jsi::Value> v = decodeValue(runtime, item, depth + 1);
+          if (!v.has_value()) {
+            return std::nullopt;
+          }
+          (void)addFn.callWithThis(runtime, setObj, *v);
+        }
+        return facebook::jsi::Value(std::move(setObj));
+      }
+      case FrameTag::RegExp: {
+        const auto& rx = std::get<FrameValue::RegExp>(value.payload);
+        const facebook::jsi::Function rxCtor =
+            runtime.global().getPropertyAsFunction(runtime, "RegExp");
+        return rxCtor.callAsConstructor(
+            runtime, facebook::jsi::String::createFromUtf8(runtime, rx.pattern),
+            facebook::jsi::String::createFromUtf8(runtime, rx.flags));
+      }
+      case FrameTag::Error: {
+        const auto& err = std::get<FrameValue::Error>(value.payload);
+        const facebook::jsi::Function errCtor =
+            runtime.global().getPropertyAsFunction(runtime, "Error");
+        facebook::jsi::Object errObj =
+            errCtor
+                .callAsConstructor(runtime,
+                                   facebook::jsi::String::createFromUtf8(runtime, err.message))
+                .asObject(runtime);
+        if (!err.name.empty()) {
+          errObj.setProperty(runtime, "name",
+                             facebook::jsi::String::createFromUtf8(runtime, err.name));
+        }
+        if (!err.stack.empty()) {
+          errObj.setProperty(runtime, "stack",
+                             facebook::jsi::String::createFromUtf8(runtime, err.stack));
+        }
+        return facebook::jsi::Value(std::move(errObj));
+      }
+      case FrameTag::WorkletClosureRef: {
+        const auto& ref = std::get<FrameValue::WorkletClosureRef>(value.payload);
+        return facebook::jsi::Value(createBridgeObject(
+            runtime, std::make_shared<WorkletClosureRef>(ref.workletHash, ref.scopeId)));
+      }
+      case FrameTag::RemoteFunctionRef: {
+        const auto& ref = std::get<FrameValue::RemoteFunctionRef>(value.payload);
+        return facebook::jsi::Value(createBridgeObject(
+            runtime, std::make_shared<RemoteFunctionRef>(ref.remoteId, ref.flags)));
+      }
+      case FrameTag::HandleRef: {
+        const auto& ref = std::get<FrameValue::HandleRef>(value.payload);
+        return facebook::jsi::Value(createBridgeObject(
+            runtime, std::make_shared<HandleRef>(ref.slot, ref.generation, ref.handleKind)));
+      }
+    }
+    RW_UNREACHABLE();
+  }
 
-  FrameWriter writer_;
   uint32_t maxPropEntries_{kPropNameCacheMaxEntries};
   std::vector<PropEntry> propEntries_;
-  std::vector<uint32_t> propFreeSlots_;
   std::map<std::string, uint32_t, std::less<>> propIndex_;
+  std::vector<uint32_t> propFreeSlots_;
   uint32_t propHead_{kKeySlotNone};
   uint32_t propTail_{kKeySlotNone};
   uint32_t propLive_{0};
-
   FrameStore sharedStore_;
 
   uint64_t encodes_{0};
@@ -580,491 +869,4 @@ class JsiFrameBridge {
   uint64_t sharedRejected_{0};
 };
 
-// --- encode -----------------------------------------------------------------
-
-inline bool JsiFrameBridge::encodeBridgeRef(const facebook::jsi::HostObject& host,
-                                            FrameWriter& writer) {
-  if (const auto* closure = dynamic_cast<const WorkletClosureRef*>(&host)) {
-    return writer.writeWorkletClosureRef(closure->workletHash(), closure->scopeId());
-  }
-  if (const auto* remote = dynamic_cast<const RemoteFunctionRef*>(&host)) {
-    return writer.writeRemoteFunctionRef(remote->remoteId(), remote->flags());
-  }
-  if (const auto* handle = dynamic_cast<const HandleRef*>(&host)) {
-    return writer.writeHandleRef(handle->slot(), handle->generation(), handle->handleKind());
-  }
-  // ExternalMemoryRef payloads and unknown HostObjects cannot cross a runtime
-  // boundary as a Frame: reject loudly instead of silently dropping them.
-  return false;
-}
-
-inline bool JsiFrameBridge::encodeArray(facebook::jsi::Runtime& runtime,
-                                        const facebook::jsi::Object& object, uint64_t identity,
-                                        FrameWriter& writer, uint32_t depth) {
-  const facebook::jsi::Array array = object.getArray(runtime);
-  const size_t count = array.size(runtime);
-  if (count > kFrameMaxContainerEntries) {
-    return false;
-  }
-  if (!writer.beginArray(identity, static_cast<uint32_t>(count))) {
-    return false;
-  }
-  for (size_t index = 0; index < count; ++index) {
-    if (!encodeValue(runtime, array.getValueAtIndex(runtime, index), writer, depth + 1)) {
-      return false;
-    }
-  }
-  return writer.endContainer();
-}
-
-inline bool JsiFrameBridge::encodeTypedArray(facebook::jsi::Runtime& runtime,
-                                             const facebook::jsi::Object& object, uint64_t identity,
-                                             FrameWriter& writer) {
-  facebook::jsi::TypedArray typed = object.asTypedArray(runtime);
-  const facebook::jsi::Value constructorValue = typed.getProperty(runtime, "constructor");
-  if (!constructorValue.isObject()) {
-    return false;
-  }
-  const std::string kindName =
-      propertyAsString(runtime, constructorValue.asObject(runtime), "name");
-  FrameTypedArrayKind kind = FrameTypedArrayKind::Uint8;
-  if (!typedArrayKindFromName(kindName, kind)) {
-    return false;
-  }
-  const facebook::jsi::ArrayBuffer buffer = typed.buffer(runtime);
-  const size_t offset = typed.byteOffset(runtime);
-  const size_t byteLength = typed.byteLength(runtime);
-  const uint8_t* base = buffer.data(runtime);
-  if (byteLength != 0 && base == nullptr) {
-    return false;
-  }
-  const auto* start = reinterpret_cast<const char*>(base == nullptr ? base : base + offset);
-  return writer.writeTypedArray(kind, identity, std::string_view(start, byteLength));
-}
-
-inline bool JsiFrameBridge::encodeMap(facebook::jsi::Runtime& runtime,
-                                      const facebook::jsi::Object& object, uint64_t identity,
-                                      FrameWriter& writer, uint32_t depth) {
-  const facebook::jsi::Value sizeValue = object.getProperty(runtime, "size");
-  if (!sizeValue.isNumber()) {
-    return false;
-  }
-  const double entryCount = sizeValue.asNumber();
-  if (entryCount < 0.0 || entryCount > static_cast<double>(kFrameMaxContainerEntries)) {
-    return false;
-  }
-  if (!writer.beginMap(identity, static_cast<uint32_t>(entryCount))) {
-    return false;
-  }
-  const facebook::jsi::Array entries =
-      arrayFrom(runtime, facebook::jsi::Value(runtime, object));
-  if (entries.size(runtime) != static_cast<size_t>(entryCount)) {
-    return false;
-  }
-  for (size_t index = 0; index < static_cast<size_t>(entryCount); ++index) {
-    const facebook::jsi::Value pairValue = entries.getValueAtIndex(runtime, index);
-    if (!pairValue.isObject()) {
-      return false;
-    }
-    const facebook::jsi::Array pair = pairValue.asObject(runtime).asArray(runtime);
-    if (pair.size(runtime) != 2) {
-      return false;
-    }
-    if (!encodeValue(runtime, pair.getValueAtIndex(runtime, 0), writer, depth + 1) ||
-        !encodeValue(runtime, pair.getValueAtIndex(runtime, 1), writer, depth + 1)) {
-      return false;
-    }
-  }
-  return writer.endContainer();
-}
-
-inline bool JsiFrameBridge::encodeSet(facebook::jsi::Runtime& runtime,
-                                      const facebook::jsi::Object& object, uint64_t identity,
-                                      FrameWriter& writer, uint32_t depth) {
-  const facebook::jsi::Value sizeValue = object.getProperty(runtime, "size");
-  if (!sizeValue.isNumber()) {
-    return false;
-  }
-  const double entryCount = sizeValue.asNumber();
-  if (entryCount < 0.0 || entryCount > static_cast<double>(kFrameMaxContainerEntries)) {
-    return false;
-  }
-  if (!writer.beginSet(identity, static_cast<uint32_t>(entryCount))) {
-    return false;
-  }
-  const facebook::jsi::Array values = arrayFrom(runtime, facebook::jsi::Value(runtime, object));
-  if (values.size(runtime) != static_cast<size_t>(entryCount)) {
-    return false;
-  }
-  for (size_t index = 0; index < static_cast<size_t>(entryCount); ++index) {
-    if (!encodeValue(runtime, values.getValueAtIndex(runtime, index), writer, depth + 1)) {
-      return false;
-    }
-  }
-  return writer.endContainer();
-}
-
-// Plain object: own enumerable property names. Symbol keys have no Frame
-// representation and are counted, never silently folded into a string key.
-inline bool JsiFrameBridge::encodePlainObject(facebook::jsi::Runtime& runtime,
-                                              const facebook::jsi::Object& object,
-                                              uint64_t identity, FrameWriter& writer,
-                                              uint32_t depth) {
-  const facebook::jsi::Array names = object.getPropertyNames(runtime);
-  const size_t nameCount = names.size(runtime);
-  std::vector<std::string> keys;
-  keys.reserve(nameCount < kFrameMaxContainerEntries ? nameCount : kFrameMaxContainerEntries);
-  for (size_t index = 0; index < nameCount; ++index) {
-    const facebook::jsi::Value name = names.getValueAtIndex(runtime, index);
-    if (!name.isString()) {
-      skippedSymbolKeys_ += 1;
-      continue;
-    }
-    keys.push_back(name.asString(runtime).utf8(runtime));
-    if (keys.size() > kFrameMaxContainerEntries) {
-      return false;
-    }
-  }
-  if (!writer.beginObject(identity, static_cast<uint32_t>(keys.size()))) {
-    return false;
-  }
-  for (const std::string& key : keys) {
-    if (!writer.writePropertyName(key)) {
-      return false;
-    }
-    if (!encodeValue(runtime, object.getProperty(runtime, key.c_str()), writer, depth + 1)) {
-      return false;
-    }
-  }
-  return writer.endContainer();
-}
-
-inline bool JsiFrameBridge::encodeObject(facebook::jsi::Runtime& runtime,
-                                         const facebook::jsi::Object& object, FrameWriter& writer,
-                                         uint32_t depth) {
-  if (depth > kFrameMaxDepth) {
-    return false;
-  }
-  const uint64_t identity = objectIdentity(runtime, object);
-
-  if (object.isHostObject(runtime)) {
-    const std::shared_ptr<facebook::jsi::HostObject> host = object.getHostObject(runtime);
-    if (host == nullptr) {
-      return false;
-    }
-    return encodeBridgeRef(*host, writer);
-  }
-  if (object.isArray(runtime)) {
-    return encodeArray(runtime, object, identity, writer, depth);
-  }
-  if (object.isTypedArray(runtime)) {
-    return encodeTypedArray(runtime, object, identity, writer);
-  }
-  if (object.isArrayBuffer(runtime)) {
-    const facebook::jsi::ArrayBuffer buffer = object.getArrayBuffer(runtime);
-    const size_t size = buffer.size(runtime);
-    const uint8_t* data = buffer.data(runtime);
-    if (size != 0 && data == nullptr) {
-      return false;
-    }
-    return writer.writeArrayBuffer(identity,
-                                  std::string_view(reinterpret_cast<const char*>(data), size));
-  }
-  if (isInstanceOf(runtime, object, "Map")) {
-    return encodeMap(runtime, object, identity, writer, depth);
-  }
-  if (isInstanceOf(runtime, object, "Set")) {
-    return encodeSet(runtime, object, identity, writer, depth);
-  }
-  if (isInstanceOf(runtime, object, "RegExp")) {
-    const std::string pattern = propertyAsString(runtime, object, "source");
-    const std::string flags = propertyAsString(runtime, object, "flags");
-    return writer.writeRegExp(pattern, flags);
-  }
-  if (isInstanceOf(runtime, object, "Error")) {
-    const std::string name = propertyAsString(runtime, object, "name");
-    const std::string message = propertyAsString(runtime, object, "message");
-    const std::string stack = propertyAsString(runtime, object, "stack");
-    return writer.writeError(name, message, stack);
-  }
-  return encodePlainObject(runtime, object, identity, writer, depth);
-}
-
-inline bool JsiFrameBridge::encodeValue(facebook::jsi::Runtime& runtime,
-                                        const facebook::jsi::Value& value, FrameWriter& writer,
-                                        uint32_t depth) {
-  if (depth > kFrameMaxDepth) {
-    return false;
-  }
-  if (value.isUndefined()) {
-    return writer.writeUndefined();
-  }
-  if (value.isNull()) {
-    return writer.writeNull();
-  }
-  if (value.isBool()) {
-    return writer.writeBool(value.getBool());
-  }
-  if (value.isNumber()) {
-    return writer.writeNumber(value.getNumber());
-  }
-  if (value.isString()) {
-    return writer.writeString(value.getString(runtime).utf8(runtime));
-  }
-  if (value.isObject()) {
-    return encodeObject(runtime, value.getObject(runtime), writer, depth);
-  }
-  // Symbols and BigInts are outside the Frame vocabulary: fail, do not coerce.
-  return false;
-}
-
-// --- decode -----------------------------------------------------------------
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeArray(
-    facebook::jsi::Runtime& runtime, FrameReader& reader, uint32_t depth) {
-  uint32_t count = 0;
-  if (!reader.readContainerCount(count)) {
-    return std::nullopt;
-  }
-  facebook::jsi::Array array(runtime, count);
-  for (uint32_t index = 0; index < count; ++index) {
-    std::optional<facebook::jsi::Value> element = decodeValue(runtime, reader, depth + 1);
-    if (!element.has_value()) {
-      return std::nullopt;
-    }
-    array.setValueAtIndex(runtime, index, std::move(*element));
-  }
-  if (!reader.endContainer()) {
-    return std::nullopt;
-  }
-  return facebook::jsi::Value(std::move(array));
-}
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeObject(
-    facebook::jsi::Runtime& runtime, FrameReader& reader, uint32_t depth) {
-  uint32_t count = 0;
-  if (!reader.readContainerCount(count)) {
-    return std::nullopt;
-  }
-  facebook::jsi::Object object(runtime);
-  for (uint32_t index = 0; index < count; ++index) {
-    std::string_view key;
-    if (!reader.readPropertyName(key)) {
-      return std::nullopt;
-    }
-    std::optional<facebook::jsi::Value> property = decodeValue(runtime, reader, depth + 1);
-    if (!property.has_value()) {
-      return std::nullopt;
-    }
-    object.setProperty(runtime, propNameId(runtime, key), std::move(*property));
-  }
-  if (!reader.endContainer()) {
-    return std::nullopt;
-  }
-  return facebook::jsi::Value(std::move(object));
-}
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeArrayBuffer(
-    facebook::jsi::Runtime& runtime, FrameReader& reader) {
-  std::string_view bytes;
-  if (!reader.readBlob(bytes)) {
-    return std::nullopt;
-  }
-  auto storage = std::make_shared<FrameByteBuffer>(bytes);
-  facebook::jsi::ArrayBuffer buffer(runtime, std::move(storage));
-  // P2: the bytes live in native memory, so report them to Hermes.
-  buffer.setExternalMemoryPressure(runtime, bytes.size());
-  return facebook::jsi::Value(std::move(buffer));
-}
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeTypedArray(
-    facebook::jsi::Runtime& runtime, FrameReader& reader) {
-  FrameTypedArrayKind kind = FrameTypedArrayKind::Uint8;
-  std::string_view bytes;
-  if (!reader.readTypedArray(kind, bytes)) {
-    return std::nullopt;
-  }
-  auto storage = std::make_shared<FrameByteBuffer>(bytes);
-  facebook::jsi::ArrayBuffer buffer(runtime, std::move(storage));
-  const facebook::jsi::Function constructor = globalFunction(runtime, typedArrayKindName(kind));
-  facebook::jsi::Object typed = constructor.callAsConstructor(runtime, buffer).asObject(runtime);
-  typed.setExternalMemoryPressure(runtime, bytes.size());
-  return facebook::jsi::Value(std::move(typed));
-}
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeMap(
-    facebook::jsi::Runtime& runtime, FrameReader& reader, uint32_t depth) {
-  uint32_t entryCount = 0;
-  if (!reader.readContainerCount(entryCount)) {
-    return std::nullopt;
-  }
-  const facebook::jsi::Function constructor = globalFunction(runtime, "Map");
-  facebook::jsi::Object map =
-      constructor.callAsConstructor(runtime, facebook::jsi::Value::undefined()).asObject(runtime);
-  const facebook::jsi::Function set = map.getPropertyAsFunction(runtime, "set");
-  for (uint32_t index = 0; index < entryCount; ++index) {
-    std::optional<facebook::jsi::Value> key = decodeValue(runtime, reader, depth + 1);
-    if (!key.has_value()) {
-      return std::nullopt;
-    }
-    std::optional<facebook::jsi::Value> value = decodeValue(runtime, reader, depth + 1);
-    if (!value.has_value()) {
-      return std::nullopt;
-    }
-    (void)set.callWithThis(runtime, map, *key, *value);
-  }
-  if (!reader.endContainer()) {
-    return std::nullopt;
-  }
-  return facebook::jsi::Value(std::move(map));
-}
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeSet(
-    facebook::jsi::Runtime& runtime, FrameReader& reader, uint32_t depth) {
-  uint32_t entryCount = 0;
-  if (!reader.readContainerCount(entryCount)) {
-    return std::nullopt;
-  }
-  const facebook::jsi::Function constructor = globalFunction(runtime, "Set");
-  facebook::jsi::Object setObject =
-      constructor.callAsConstructor(runtime, facebook::jsi::Value::undefined()).asObject(runtime);
-  const facebook::jsi::Function add = setObject.getPropertyAsFunction(runtime, "add");
-  for (uint32_t index = 0; index < entryCount; ++index) {
-    std::optional<facebook::jsi::Value> element = decodeValue(runtime, reader, depth + 1);
-    if (!element.has_value()) {
-      return std::nullopt;
-    }
-    (void)add.callWithThis(runtime, setObject, *element);
-  }
-  if (!reader.endContainer()) {
-    return std::nullopt;
-  }
-  return facebook::jsi::Value(std::move(setObject));
-}
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeRegExp(
-    facebook::jsi::Runtime& runtime, FrameReader& reader) {
-  std::string_view pattern;
-  std::string_view flags;
-  if (!reader.readRegExp(pattern, flags)) {
-    return std::nullopt;
-  }
-  const facebook::jsi::Function constructor = globalFunction(runtime, "RegExp");
-  return constructor.callAsConstructor(
-      runtime, facebook::jsi::String::createFromUtf8(runtime, std::string(pattern)),
-      facebook::jsi::String::createFromUtf8(runtime, std::string(flags)));
-}
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeError(
-    facebook::jsi::Runtime& runtime, FrameReader& reader) {
-  std::string_view name;
-  std::string_view message;
-  std::string_view stack;
-  if (!reader.readError(name, message, stack)) {
-    return std::nullopt;
-  }
-  const facebook::jsi::Function constructor = globalFunction(runtime, "Error");
-  facebook::jsi::Object error =
-      constructor
-          .callAsConstructor(
-              runtime, facebook::jsi::String::createFromUtf8(runtime, std::string(message)))
-          .asObject(runtime);
-  if (!name.empty()) {
-    error.setProperty(runtime, "name",
-                      facebook::jsi::String::createFromUtf8(runtime, std::string(name)));
-  }
-  if (!stack.empty()) {
-    error.setProperty(runtime, "stack",
-                      facebook::jsi::String::createFromUtf8(runtime, std::string(stack)));
-  }
-  return facebook::jsi::Value(std::move(error));
-}
-
-inline std::optional<facebook::jsi::Value> JsiFrameBridge::decodeValue(
-    facebook::jsi::Runtime& runtime, FrameReader& reader, uint32_t depth) {
-  if (depth > kFrameMaxDepth) {
-    return std::nullopt;
-  }
-  FrameTag tag = FrameTag::Undefined;
-  if (!reader.next(tag)) {
-    return std::nullopt;
-  }
-  switch (tag) {
-    case FrameTag::Undefined:
-      return facebook::jsi::Value::undefined();
-    case FrameTag::Null:
-      return facebook::jsi::Value::null();
-    case FrameTag::True:
-      return facebook::jsi::Value(true);
-    case FrameTag::False:
-      return facebook::jsi::Value(false);
-    case FrameTag::Number: {
-      double number = 0.0;
-      if (!reader.readNumber(number)) {
-        return std::nullopt;
-      }
-      return facebook::jsi::Value(number);
-    }
-    case FrameTag::String: {
-      std::string_view text;
-      if (!reader.readString(text)) {
-        return std::nullopt;
-      }
-      return facebook::jsi::Value(
-          facebook::jsi::String::createFromUtf8(runtime, std::string(text)));
-    }
-    case FrameTag::Array:
-      return decodeArray(runtime, reader, depth);
-    case FrameTag::Object:
-      return decodeObject(runtime, reader, depth);
-    case FrameTag::ArrayBuffer:
-      return decodeArrayBuffer(runtime, reader);
-    case FrameTag::TypedArray:
-      return decodeTypedArray(runtime, reader);
-    case FrameTag::Map:
-      return decodeMap(runtime, reader, depth);
-    case FrameTag::Set:
-      return decodeSet(runtime, reader, depth);
-    case FrameTag::RegExp:
-      return decodeRegExp(runtime, reader);
-    case FrameTag::Error:
-      return decodeError(runtime, reader);
-    case FrameTag::WorkletClosureRef: {
-      uint64_t workletHash = 0;
-      uint64_t scopeId = 0;
-      if (!reader.readWorkletClosureRef(workletHash, scopeId)) {
-        return std::nullopt;
-      }
-      std::shared_ptr<BridgeRefHostObject> host =
-          std::make_shared<WorkletClosureRef>(workletHash, scopeId);
-      facebook::jsi::Object object = createBridgeObject(runtime, std::move(host));
-      return facebook::jsi::Value(std::move(object));
-    }
-    case FrameTag::RemoteFunctionRef: {
-      uint64_t remoteId = 0;
-      uint32_t flags = 0;
-      if (!reader.readRemoteFunctionRef(remoteId, flags)) {
-        return std::nullopt;
-      }
-      std::shared_ptr<BridgeRefHostObject> host =
-          std::make_shared<RemoteFunctionRef>(remoteId, flags);
-      facebook::jsi::Object object = createBridgeObject(runtime, std::move(host));
-      return facebook::jsi::Value(std::move(object));
-    }
-    case FrameTag::HandleRef: {
-      uint32_t slot = 0;
-      uint32_t generation = 0;
-      uint8_t handleKind = 0;
-      if (!reader.readHandleRef(slot, generation, handleKind)) {
-        return std::nullopt;
-      }
-      std::shared_ptr<BridgeRefHostObject> host =
-          std::make_shared<HandleRef>(slot, generation, handleKind);
-      facebook::jsi::Object object = createBridgeObject(runtime, std::move(host));
-      return facebook::jsi::Value(std::move(object));
-    }
-  }
-  RW_UNREACHABLE();
-}
-
-} // namespace reanimated_core
+}  // namespace reanimated_core
