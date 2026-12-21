@@ -240,18 +240,10 @@ function createStyleUpdater<Style extends StyleProps>(
         }
       }
     }
-    if (!allDirectNativeProps) {
+    if (!allDirectNativeProps || syncReact) {
       for (const subscriber of Array.from(state.subscribers)) {
         subscriber();
       }
-    } else if (syncReact) {
-      // Defer the final React state commit by one macrotask so the UI thread's
-      // synchronous _updateProps / View.layout() settles before Fabric commits.
-      setTimeout(() => {
-        for (const subscriber of Array.from(state.subscribers)) {
-          subscriber();
-        }
-      }, 0);
     }
   };
 

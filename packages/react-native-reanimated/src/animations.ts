@@ -22,7 +22,6 @@ import { ReduceMotion } from './commonTypes';
 import { Easing, resolveEasing } from './easing';
 import { isColor } from './colors';
 import { interpolateColor } from './interpolateColor';
-import { tryRequire } from './internal/runtime';
 import { isAnimationObject } from './mutables';
 import { getReduceMotionForAnimation } from './reducedMotion';
 import { logger } from './logger';
@@ -842,19 +841,6 @@ const withDelayImpl = <T extends AnimatableValue>(
       const finished = animation.onFrame(animation, timestamp);
       delayed.current = animation.current as never;
       delayed.__normalized = animation.__normalized;
-      const innerStep = animation as unknown as {
-        __stepCompleted?: boolean;
-        __pendingStepCallback?: () => void;
-      };
-      if (innerStep.__stepCompleted) {
-        (delayed as unknown as { __stepCompleted?: boolean }).__stepCompleted = true;
-        innerStep.__stepCompleted = false;
-      }
-      if (typeof innerStep.__pendingStepCallback === 'function') {
-        (delayed as unknown as { __pendingStepCallback?: () => void }).__pendingStepCallback =
-          innerStep.__pendingStepCallback;
-        innerStep.__pendingStepCallback = undefined;
-      }
       return finished;
     },
   };
@@ -974,23 +960,8 @@ export function withSequence<T extends AnimatableValue>(
         return false;
       }
       active.finished = true;
-      (
-        nextAnimation as unknown as {
-          __stepCompleted?: boolean;
-          __pendingStepCallback?: () => void;
-        }
-      ).__stepCompleted = true;
-      const stepCb = active.callback;
-      const stepVal = active.current;
-      if (typeof stepCb === 'function') {
-        (
-          nextAnimation as unknown as {
-            __pendingStepCallback?: () => void;
-          }
-        ).__pendingStepCallback = (): void => {
-          stepCb(true, stepVal as never);
-        };
-      }
+      (nextAnimation as unknown as { __stepCompleted?: boolean }).__stepCompleted = true;
+      active.callback?.(true, active.current as never);
       sequence.animationIndex += 1;
       const next = animations[sequence.animationIndex];
       if (next === undefined) {
@@ -1085,34 +1056,7 @@ function startStyleAnimations(style: unknown, current: unknown, timestamp: Times
 
 function stepStyleAnimations(style: unknown, timestamp: Timestamp): boolean {
   if (isAnimationObject(style)) {
-    if (style.finished) {
-      return true;
-    }
-    const done = style.onFrame(style, timestamp);
-    if (done) {
-      style.finished = true;
-      if (!style.isHigherOrder && typeof style.callback === 'function') {
-        const cb = style.callback;
-        const val = style.current;
-        const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
-        const worklets =
-          g.__workletsModuleProxy !== undefined
-            ? tryRequire<{
-                scheduleOnUI?: (fn: unknown, ...a: unknown[]) => void;
-              }>('react-native-worklets')
-            : null;
-        if (
-          worklets !== null &&
-          typeof worklets.scheduleOnUI === 'function' &&
-          '__workletHash' in cb
-        ) {
-          worklets.scheduleOnUI(cb, true, val);
-        } else {
-          cb(true, val as never);
-        }
-      }
-    }
-    return done;
+    return style.onFrame(style, timestamp);
   }
   if (style === null || typeof style !== 'object') {
     return true;
