@@ -73,6 +73,8 @@ struct SynchronizableValue {
   std::shared_ptr<const reanimated_core::Frame> frame;
 };
 
+class NativeSerializable;
+
 // A Synchronizable's value: one immutable frame (or zero-alloc scalar fast
 // path for number/bool) plus the dirty flag and the explicit lock the
 // published API exposes. Never held across JSI.
