@@ -1822,11 +1822,20 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::serializableForFunction(
     }
   }
   // A materialized Remote Function crossing a second runtime boundary keeps its
-  // original remoteId and ownerRuntimeId so it never wraps a UI/Worker guard.
+  // original NativeSerializable (and remoteId / ownerRuntimeId) alive.
   const jsi::Value isRemote = function.getProperty(runtime, "__remoteFunction");
   const jsi::Value remoteIdVal = function.getProperty(runtime, "__remoteFunctionId");
   const jsi::Value remoteRtVal = function.getProperty(runtime, "__remoteRuntimeId");
   if (isRemote.isBool() && isRemote.getBool() && remoteIdVal.isNumber() && remoteRtVal.isNumber()) {
+    const jsi::Value rSlot = function.getProperty(runtime, "__reanimatedRemoteSlot");
+    const jsi::Value rGen = function.getProperty(runtime, "__reanimatedRemoteGen");
+    if (rSlot.isNumber() && rGen.isNumber()) {
+      std::shared_ptr<NativeSerializable> original = serializables_.lookup(
+          static_cast<uint32_t>(rSlot.getNumber()), static_cast<uint32_t>(rGen.getNumber()));
+      if (original != nullptr) {
+        return original;
+      }
+    }
     std::shared_ptr<NativeSerializable> existing = mintEmpty(SerializableKind::RemoteFunction);
     if (existing != nullptr) {
       const uint32_t remoteId = static_cast<uint32_t>(remoteIdVal.getNumber());
@@ -2355,6 +2364,11 @@ jsi::Value WorkletsEngine::materializeRemoteFunction(
   function.setProperty(runtime, "__remoteFunction", jsi::Value(true));
   function.setProperty(runtime, "__remoteFunctionId", jsi::Value(static_cast<double>(remoteId)));
   function.setProperty(runtime, "__remoteRuntimeId", jsi::Value(static_cast<double>(ownerRuntimeId)));
+  if (generation != 0) {
+    function.setProperty(runtime, "__reanimatedRemoteSlot", jsi::Value(static_cast<double>(slot)));
+    function.setProperty(runtime, "__reanimatedRemoteGen",
+                         jsi::Value(static_cast<double>(generation)));
+  }
   return jsi::Value(std::move(function));
 }
 
@@ -3356,7 +3370,7 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
   // a materialized remote callable (tagged) or a plain React Native function.
   const std::shared_ptr<NativeSerializable> payload = resolveReference(caller, callee);
   if (payload != nullptr && payload->kind() == SerializableKind::RemoteFunction) {
-    return scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argsFrame),
+    return scheduleRnJob(RnJob{RnJobKind::CallRemote, payload, std::move(argsFrame),
                                payload->remoteId(), nullptr});
   }
   if (payload != nullptr) {
@@ -3371,8 +3385,15 @@ bool WorkletsEngine::scheduleOnRn(RuntimeContext& caller,
   const jsi::Value tagged = function.getProperty(runtime, "__remoteFunctionId");
   if (tagged.isNumber()) {
     const uint32_t remoteId = static_cast<uint32_t>(tagged.getNumber());
-    return scheduleRnJob(RnJob{RnJobKind::CallRemote, nullptr, std::move(argsFrame), remoteId,
-                               nullptr});
+    std::shared_ptr<NativeSerializable> keepAlive;
+    const jsi::Value rSlot = function.getProperty(runtime, "__reanimatedRemoteSlot");
+    const jsi::Value rGen = function.getProperty(runtime, "__reanimatedRemoteGen");
+    if (rSlot.isNumber() && rGen.isNumber()) {
+      keepAlive = serializables_.lookup(static_cast<uint32_t>(rSlot.getNumber()),
+                                        static_cast<uint32_t>(rGen.getNumber()));
+    }
+    return scheduleRnJob(RnJob{RnJobKind::CallRemote, std::move(keepAlive), std::move(argsFrame),
+                               remoteId, nullptr});
   }
   if (caller.runtimeId != kRnRuntimeId) {
     if (function.isHostFunction(runtime)) {
