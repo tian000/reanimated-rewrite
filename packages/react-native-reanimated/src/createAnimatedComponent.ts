@@ -760,7 +760,6 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
         }
       }
       return () => {
-        latestPropsRef.current = {};
         for (const unsubscribe of unsubscribes) {
           unsubscribe();
         }

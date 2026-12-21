@@ -134,7 +134,7 @@ export function hydrateUiAnimSpec(
     spec.duration !== undefined || spec.reduceMotion !== undefined
       ? { duration: spec.duration, reduceMotion: spec.reduceMotion }
       : undefined;
-  return withTiming(spec.toValue as AnimatableValue, config, callback);
+  return withTimingImpl(spec.toValue as AnimatableValue, config, callback);
 }
 
 export function dispatchAnimationCallback(
