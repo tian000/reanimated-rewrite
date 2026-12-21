@@ -169,7 +169,12 @@ function createStyleUpdater<Style extends StyleProps>(
     }
   };
 
-  const publish = (value: Style, notifyUi = true, syncReact = true): void => {
+  const publish = (
+    value: Style,
+    notifyUi = true,
+    syncReact = true,
+    allowUnchangedAnimating = true
+  ): void => {
     state.handle.initial.value = value;
     // The handle doubles as the live style object: `style.opacity` reads the
     // value produced by the last updater run, which is what host components and
@@ -220,7 +225,12 @@ function createStyleUpdater<Style extends StyleProps>(
     let settlingUiPromise: Promise<unknown> | null = null;
     const isAnimating = running !== null || pendingFrameTasks() > 0 || isSettlingAnimation();
     const shouldSyncReact = syncReact || isSettlingAnimation();
-    if (!IS_JEST && notifyUi && (isAnimating || changedSinceLastPublish) && nextKeys.size > 0) {
+    if (
+      !IS_JEST &&
+      notifyUi &&
+      ((allowUnchangedAnimating && isAnimating) || changedSinceLastPublish) &&
+      nextKeys.size > 0
+    ) {
       const worklets = getNativeWorkletsBridge();
       if (worklets !== null && typeof worklets.scheduleOnUI === 'function') {
         const descriptors = (
@@ -359,7 +369,12 @@ function createStyleUpdater<Style extends StyleProps>(
     if (!hasStyleAnimations(nextStyle)) {
       running = null;
       pendingStart = null;
-      publish(nextStyle, true, pendingFrameTasks() === 0 || isSettlingAnimation());
+      publish(
+        nextStyle,
+        true,
+        pendingFrameTasks() === 0 || isSettlingAnimation(),
+        evalCount >= 3
+      );
       return;
     }
     const prevAnimation = pendingStart !== null && pendingStart.animation === running ? null : running;

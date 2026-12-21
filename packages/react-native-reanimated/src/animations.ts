@@ -23,6 +23,7 @@ import { Easing, resolveEasing } from './easing';
 import { isColor } from './colors';
 import { interpolateColor } from './interpolateColor';
 import { IS_JEST, tryRequire } from './internal/runtime';
+import { isMockedAnimationTimer } from './internal/frameLoop';
 import { isAnimationObject } from './mutables';
 import { getReduceMotionForAnimation } from './reducedMotion';
 import { logger } from './logger';
@@ -1126,7 +1127,7 @@ export function withSequence<T extends AnimatableValue>(
       const stepCb = active.callback;
       const stepVal = active.current;
       if (typeof stepCb === 'function') {
-        if (!IS_JEST) {
+        if (!IS_JEST && !isMockedAnimationTimer()) {
           setTimeout(() => {
             stepCb(true, stepVal as never);
           }, 4);

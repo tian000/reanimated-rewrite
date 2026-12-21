@@ -20,6 +20,7 @@ function uiRequestAnimationTick(deliver: (ts: number, isMocked: boolean) => void
     __nativeRequestAnimationFrame?: (cb: (ts: number) => void) => number;
     requestAnimationFrame?: (cb: (ts: number) => void) => number;
     _getAnimationTimestamp?: () => number;
+    originalGetAnimationTimestamp?: unknown;
     __workletsModuleProxy?: {
       scheduleOnRNDirect?: (fn: unknown, a0: unknown, a1: unknown) => void;
     };
@@ -32,8 +33,7 @@ function uiRequestAnimationTick(deliver: (ts: number, isMocked: boolean) => void
     raf((ts: number) => {
       const effectiveTs =
         typeof g._getAnimationTimestamp === 'function' ? g._getAnimationTimestamp() : ts;
-      const isMocked =
-        typeof g._getAnimationTimestamp === 'function' && Math.abs(effectiveTs - ts) > 1000;
+      const isMocked = g.originalGetAnimationTimestamp !== undefined;
       if (
         g.__workletsModuleProxy !== undefined &&
         typeof g.__workletsModuleProxy.scheduleOnRNDirect === 'function'
