@@ -132,7 +132,13 @@ function resolveDecoration(current: unknown, toValue: unknown): Decoration | nul
   }
   if (typeof toValue === 'number') {
     if (typeof current === 'string' && isColor(current)) {
-      return null;
+      return {
+        kind: 'color',
+        start: 0,
+        end: 1,
+        startColor: current,
+        endColor: current,
+      };
     }
     const startNumber = typeof current === 'number' ? current : Number(current);
     return { kind: 'number', start: Number.isFinite(startNumber) ? startNumber : 0, end: toValue };

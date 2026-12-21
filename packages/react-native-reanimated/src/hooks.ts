@@ -232,11 +232,7 @@ function createStyleUpdater<Style extends StyleProps>(
     if (allDirectNativeProps) {
       for (const key of nextKeys) {
         if (
-          (key !== 'width' &&
-            key !== 'height' &&
-            key !== 'left' &&
-            key !== 'top' &&
-            key !== 'opacity') ||
+          (key !== 'width' && key !== 'height' && key !== 'opacity') ||
           typeof nextRecord[key] !== 'number'
         ) {
           allDirectNativeProps = false;
