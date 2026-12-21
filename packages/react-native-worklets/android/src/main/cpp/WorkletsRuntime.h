@@ -158,6 +158,7 @@ class UiRuntimeHost final : public reanimated_core::FrameRequester {
   // Pause/resume UI frame & timer execution when host is backgrounded with no
   // active Headless JS tasks.
   void setPaused(bool paused);
+  [[nodiscard]] bool isPaused() const noexcept { return paused_.load(std::memory_order_acquire); }
   [[nodiscard]] bool paused() const noexcept { return paused_.load(std::memory_order_acquire); }
   [[nodiscard]] bool onMainThread() const noexcept;
   [[nodiscard]] reanimated_core::RunLoop& runLoop() noexcept { return runLoop_; }

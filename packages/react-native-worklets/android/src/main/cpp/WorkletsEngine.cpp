@@ -642,6 +642,10 @@ void WorkletsEngine::installFrameGlobals(RuntimeContext& context) {
                 self->active.clear();
                 return;
               }
+              if (targetRuntimeId == kUiRuntimeId && eng->isUiPaused()) {
+                self->cv.wait_for(lock, std::chrono::milliseconds(16));
+                continue;
+              }
               if (self->queue.empty()) {
                 self->cv.wait_for(lock, std::chrono::milliseconds(50));
                 continue;
