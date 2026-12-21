@@ -300,13 +300,11 @@ void UiRuntimeHost::drain(bool frameDue) {
   if (!running_.load(std::memory_order_acquire) || guarded_ == nullptr) {
     return;
   }
-  if (paused_.load(std::memory_order_acquire)) {
-    return;
-  }
+  const bool paused = paused_.load(std::memory_order_acquire);
   reanimated_core::GuardedRuntime::Access access = guarded_->acquire();
   jsi::Runtime& runtime = access.runtime();
   activeRuntime_ = &runtime;
-  if (frameDue) {
+  if (frameDue && !paused) {
     context_.rootTaskId.fetch_add(1, std::memory_order_acq_rel);
     const double frameTs = android::nowMs();
     context_.frameTimestampMs.store(frameTs, std::memory_order_release);
@@ -336,7 +334,7 @@ void UiRuntimeHost::drain(bool frameDue) {
     // The bounded drain ran out: re-post so the remaining jobs are not stranded.
     wakeMainLooper();
   }
-  if (runLoop_.frameRequested() && !armChoreographerFrame()) {
+  if (!paused && runLoop_.frameRequested() && !armChoreographerFrame()) {
     wakeMainLooper();
   }
   activeRuntime_ = nullptr;
