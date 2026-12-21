@@ -233,7 +233,11 @@ function createStyleUpdater<Style extends StyleProps>(
           }
         }
         if (tags.length > 0) {
-          worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
+          if (syncReact && typeof worklets.runOnUISync === 'function') {
+            worklets.runOnUISync(uiNotifyUpdateProps, tags, nextRecord);
+          } else {
+            worklets.scheduleOnUI(uiNotifyUpdateProps, tags, nextRecord);
+          }
           notifiedUi = true;
         }
       }
@@ -645,6 +649,10 @@ interface WorkletsBridgeApi {
     unpack: (value: unknown) => object;
   }) => void;
   scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
+  runOnUISync?: <Args extends unknown[], R = unknown>(
+    fn: (...args: Args) => R,
+    ...args: Args
+  ) => R;
 }
 
 function getNativeWorkletsBridge(): WorkletsBridgeApi | null {
@@ -973,16 +981,19 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
       handlersRef.current = {};
       processedRef.current = null;
       const cleanupWorklets = getNativeWorkletsBridge();
-      if (cleanupWorklets !== null && typeof cleanupWorklets.scheduleOnUI === 'function') {
-        cleanupWorklets.scheduleOnUI((id: number) => {
-          'worklet';
-          const g = globalThis as unknown as {
-            __reanimatedScrollHandlers?: Record<number, unknown>;
-          };
-          if (g.__reanimatedScrollHandlers !== undefined) {
-            delete g.__reanimatedScrollHandlers[id];
-          }
-        }, handlerId);
+      const deleteOnUi = (id: number): void => {
+        'worklet';
+        const g = globalThis as unknown as {
+          __reanimatedScrollHandlers?: Record<number, unknown>;
+        };
+        if (g.__reanimatedScrollHandlers !== undefined) {
+          delete g.__reanimatedScrollHandlers[id];
+        }
+      };
+      if (cleanupWorklets !== null && typeof cleanupWorklets.runOnUISync === 'function') {
+        cleanupWorklets.runOnUISync(deleteOnUi, handlerId);
+      } else if (cleanupWorklets !== null && typeof cleanupWorklets.scheduleOnUI === 'function') {
+        cleanupWorklets.scheduleOnUI(deleteOnUi, handlerId);
       }
     };
   }, [handlerId, dependenciesKey(dependencies)]);
