@@ -1018,7 +1018,7 @@ export function withSequence<T extends AnimatableValue>(
       const stepCb = active.callback;
       const stepVal = active.current;
       if (typeof stepCb === 'function') {
-        if (!IS_JEST && timestamp >= 100_000) {
+        if (!IS_JEST) {
           setTimeout(() => {
             stepCb(true, stepVal as never);
           }, 4);

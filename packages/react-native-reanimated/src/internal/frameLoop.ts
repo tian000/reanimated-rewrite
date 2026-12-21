@@ -14,14 +14,14 @@ interface WorkletsLoopApi {
   scheduleOnUI?: <Args extends unknown[]>(fn: (...args: Args) => void, ...args: Args) => void;
 }
 
-function uiRequestAnimationTick(deliver: (ts: number) => void): void {
+function uiRequestAnimationTick(deliver: (ts: number, isMocked: boolean) => void): void {
   'worklet';
   const g = globalThis as unknown as {
     __nativeRequestAnimationFrame?: (cb: (ts: number) => void) => number;
     requestAnimationFrame?: (cb: (ts: number) => void) => number;
     _getAnimationTimestamp?: () => number;
     __workletsModuleProxy?: {
-      scheduleOnRNDirect?: (fn: unknown, a0: unknown) => void;
+      scheduleOnRNDirect?: (fn: unknown, a0: unknown, a1: unknown) => void;
     };
   };
   const raf =
@@ -32,17 +32,26 @@ function uiRequestAnimationTick(deliver: (ts: number) => void): void {
     raf((ts: number) => {
       const effectiveTs =
         typeof g._getAnimationTimestamp === 'function' ? g._getAnimationTimestamp() : ts;
+      const isMocked =
+        typeof g._getAnimationTimestamp === 'function' && Math.abs(effectiveTs - ts) > 1000;
       if (
         g.__workletsModuleProxy !== undefined &&
         typeof g.__workletsModuleProxy.scheduleOnRNDirect === 'function'
       ) {
-        g.__workletsModuleProxy.scheduleOnRNDirect(deliver, effectiveTs);
+        g.__workletsModuleProxy.scheduleOnRNDirect(deliver, effectiveTs, isMocked);
       }
     });
   }
 }
 
-function onNativeUiTick(ts: number): void {
+let mockedTimerActive = false;
+
+export function isMockedAnimationTimer(): boolean {
+  return mockedTimerActive;
+}
+
+function onNativeUiTick(ts: number, isMocked?: boolean): void {
+  mockedTimerActive = Boolean(isMocked);
   tick(ts);
 }
 
