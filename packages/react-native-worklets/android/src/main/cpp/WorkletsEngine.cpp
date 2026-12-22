@@ -2171,9 +2171,10 @@ jsi::Value WorkletsEngine::materializeWorkletFunction(
   jsi::Runtime& runtime = *context.runtime;
   // Fast path: a non-Bundle-Mode worklet whose code never reads `this.__closure`
   // or `_recur` can return its cached compiled JS function directly.
-  const bool usesRecur = serializable->code().find("_recur") != std::string::npos;
-  if (!serializable->code().empty() && !usesRecur && serializable->workletHash() != 0 &&
-      serializable->code().find("this.__closure") == std::string::npos) {
+  const bool usesRecur = serializable->usesRecur();
+  const bool usesClosure = serializable->usesClosure();
+  if (!serializable->code().empty() && !usesRecur && !usesClosure &&
+      serializable->workletHash() != 0) {
     return jsi::Value(runtime, compiledWorklet(context, *serializable));
   }
   std::weak_ptr<WorkletsEngine> weak = weak_from_this();
@@ -2182,7 +2183,8 @@ jsi::Value WorkletsEngine::materializeWorkletFunction(
   const uint32_t runtimeId = context.runtimeId;
   // Pin the worklet payload (and transitively its closure HandleRefs) for as
   // long as this materialized JS callable is alive on the target runtime (P4).
-  struct WorkletPin {
+  // Holds no jsi::Value, so Hermes GC can collect bound functions cycle-free.
+  struct WorkletPin final : public jsi::HostObject {
     std::weak_ptr<WorkletsEngine> owner;
     uint32_t pinSlot;
     uint32_t pinGen;
@@ -2190,12 +2192,93 @@ jsi::Value WorkletsEngine::materializeWorkletFunction(
         : owner(std::move(o)), pinSlot(s), pinGen(g) {}
     WorkletPin(const WorkletPin&) = delete;
     WorkletPin& operator=(const WorkletPin&) = delete;
-    ~WorkletPin() {
+    ~WorkletPin() override {
       if (const std::shared_ptr<WorkletsEngine> eng = owner.lock()) {
         eng->serializables_.releaseRef(pinSlot, pinGen);
       }
     }
   };
+  const uint64_t handleKey =
+      (static_cast<uint64_t>(slot) << 32) | static_cast<uint64_t>(generation);
+  bool alreadyMaterializing = false;
+  for (uint64_t active : context.materializingWorklets) {
+    if (active == handleKey) {
+      alreadyMaterializing = true;
+      break;
+    }
+  }
+  if (!alreadyMaterializing && context.runtimeId != kRnRuntimeId &&
+      serializable->workletHash() != 0 && context.materializingWorklets.size() < 32) {
+    struct MaterializingGuard {
+      std::vector<uint64_t>& stack;
+      explicit MaterializingGuard(std::vector<uint64_t>& s, uint64_t key) : stack(s) {
+        stack.push_back(key);
+      }
+      ~MaterializingGuard() { stack.pop_back(); }
+    };
+    MaterializingGuard guard(context.materializingWorklets, handleKey);
+    jsi::Function function = compiledWorklet(context, *serializable);
+    if (serializable->code().empty() && bundleModeEnabled_) {
+      if (function.hasProperty(runtime, "__workletHash")) {
+        return jsi::Value(runtime, function);
+      }
+      jsi::Value closure = jsi::Value::undefined();
+      if (serializable->payload() != nullptr) {
+        bool decoded = false;
+        closure = codec_.decode(context, *serializable->payload(), decoded);
+        if (!decoded) {
+          closure = jsi::Value::undefined();
+        }
+      }
+      if (!closure.isObject()) {
+        closure = jsi::Value(jsi::Array(runtime, 0));
+      }
+      jsi::Value built = function.call(runtime, std::move(closure));
+      if (built.isObject() && built.getObject(runtime).isFunction(runtime)) {
+        jsi::Object builtObj = built.getObject(runtime);
+        serializables_.retainRef(slot, generation);
+        auto pin = std::make_shared<WorkletPin>(weak, slot, generation);
+        builtObj.setProperty(runtime, "__reanimatedWorkletSlot",
+                             jsi::Value(static_cast<double>(slot)));
+        builtObj.setProperty(runtime, "__reanimatedWorkletGen",
+                             jsi::Value(static_cast<double>(generation)));
+        builtObj.setProperty(runtime, "__reanimatedWorkletPin",
+                             jsi::Object::createFromHostObject(runtime, std::move(pin)));
+        return jsi::Value(std::move(builtObj));
+      }
+    } else if (!serializable->code().empty()) {
+      jsi::Object thisObject(runtime);
+      jsi::Value closure = jsi::Value::undefined();
+      if (usesClosure && serializable->payload() != nullptr) {
+        bool decoded = false;
+        closure = codec_.decode(context, *serializable->payload(), decoded);
+        if (!decoded) {
+          closure = jsi::Value::undefined();
+          failedJobs_.fetch_add(1, std::memory_order_acq_rel);
+        }
+      }
+      if (!closure.isObject()) {
+        closure = jsi::Value(jsi::Array(runtime, 0));
+      }
+      thisObject.setProperty(runtime, "__closure", std::move(closure));
+      jsi::Function bindFn = function.getPropertyAsFunction(runtime, "bind");
+      jsi::Value boundVal =
+          bindFn.callWithThis(runtime, function, jsi::Value(runtime, thisObject));
+      jsi::Object boundObj = boundVal.asObject(runtime);
+      if (usesRecur) {
+        thisObject.setProperty(runtime, "_recur", jsi::Value(runtime, boundObj));
+      }
+      serializables_.retainRef(slot, generation);
+      auto pin = std::make_shared<WorkletPin>(weak, slot, generation);
+      boundObj.setProperty(runtime, "__reanimatedWorkletSlot",
+                           jsi::Value(static_cast<double>(slot)));
+      boundObj.setProperty(runtime, "__reanimatedWorkletGen",
+                           jsi::Value(static_cast<double>(generation)));
+      boundObj.setProperty(runtime, "__reanimatedWorkletPin",
+                           jsi::Object::createFromHostObject(runtime, std::move(pin)));
+      return jsi::Value(std::move(boundObj));
+    }
+  }
   serializables_.retainRef(slot, generation);
   auto pin = std::make_shared<WorkletPin>(weak, slot, generation);
   jsi::Function fn = jsi::Function::createFromHostFunction(
@@ -2314,8 +2397,8 @@ jsi::Value WorkletsEngine::invokeWorklet(RuntimeContext& context,
     jsi::Function workletFn = built.getObject(runtime).getFunction(runtime);
     return count == 0 ? workletFn.call(runtime) : workletFn.call(runtime, args, count);
   }
-  const bool usesRecur = worklet.code().find("_recur") != std::string::npos;
-  const bool usesClosure = worklet.code().find("this.__closure") != std::string::npos;
+  const bool usesRecur = worklet.usesRecur();
+  const bool usesClosure = worklet.usesClosure();
   if (!usesRecur && !usesClosure) {
     return count == 0 ? function.call(runtime) : function.call(runtime, args, count);
   }

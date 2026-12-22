@@ -42,6 +42,7 @@ struct RuntimeContext {
   std::unordered_map<uint64_t, facebook::jsi::Object> workletFunctions;
   std::unordered_map<uint64_t, std::shared_ptr<facebook::jsi::WeakObject>> unpackedCache;
   std::unordered_map<uint64_t, std::shared_ptr<facebook::jsi::Function>> asyncCallbacks;
+  std::vector<uint64_t> materializingWorklets;
   uint64_t nextAsyncCallbackId{1};
   uint64_t workletCompiles{0};
   uint64_t workletInvocations{0};
@@ -58,6 +59,7 @@ struct RuntimeContext {
     workletFunctions.clear();
     unpackedCache.clear();
     asyncCallbacks.clear();
+    materializingWorklets.clear();
     bridge.reset();
     runtime = nullptr;
   }

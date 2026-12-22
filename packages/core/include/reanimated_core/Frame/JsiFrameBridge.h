@@ -722,7 +722,9 @@ class JsiFrameBridge {
         continue;
       }
       std::string key = nameVal.getString(runtime).utf8(runtime);
-      if (key.size() > kFrameMaxStringBytes) {
+      if (key.size() > kFrameMaxStringBytes || key == "__remoteFunction" ||
+          key == "__serializableRef" || key == "_isReanimatedSharedValue" ||
+          key == "__workletHash") {
         budget.leaveContainer(identity);
         return std::nullopt;
       }

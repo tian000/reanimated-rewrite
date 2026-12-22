@@ -38,6 +38,7 @@ function linear(t: number): number {
  * platforms (matters for the deterministic simulation harness).
  */
 function cubicBezierEasing(x1: number, y1: number, x2: number, y2: number): EasingFunction {
+  'worklet';
   const curveX = (t: number): number => {
     const inverse = 1 - t;
     return 3 * inverse * inverse * t * x1 + 3 * inverse * t * t * x2 + t * t * t;
@@ -49,6 +50,7 @@ function cubicBezierEasing(x1: number, y1: number, x2: number, y2: number): Easi
   const BEZIER_ITERATIONS = 24;
   const BEZIER_EPSILON = 1e-6;
   return (x: number): number => {
+    'worklet';
     if (x <= 0) {
       return 0;
     }
@@ -78,6 +80,7 @@ const easeCurve = cubicBezierEasing(0.42, 0, 1, 1);
 
 /** `cubic-bezier(.42,0,1,1)` — a simple inertial interaction. */
 function ease(t: number): number {
+  'worklet';
   return easeCurve(t);
 }
 
@@ -95,14 +98,15 @@ function cubic(t: number): number {
 
 /** `f(t) = t^power`. */
 function poly(power: number): EasingFunction {
-  return named(
-    (t: number) => {
-      'worklet';
-      return Math.pow(t, power);
-    },
-    `poly(${power})`,
-    { kind: 'poly', n: power }
-  );
+  'worklet';
+  const fn = (t: number): number => {
+    'worklet';
+    return Math.pow(t, power);
+  };
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return fn;
+  }
+  return named(fn, `poly(${power})`, { kind: 'poly', n: power });
 }
 
 /** `f(t) = 1 - cos(t * pi / 2)`. */
@@ -125,27 +129,29 @@ function exp(t: number): number {
 
 /** A decaying cosine, overshooting `bounciness` times. */
 function elastic(bounciness = 1): EasingFunction {
+  'worklet';
   const period = bounciness * Math.PI;
-  return named(
-    (t: number) => {
-      'worklet';
-      return 1 - Math.pow(Math.cos((t * Math.PI) / 2), 3) * Math.cos(t * period);
-    },
-    'elastic',
-    { kind: 'elastic', n: bounciness }
-  );
+  const fn = (t: number): number => {
+    'worklet';
+    return 1 - Math.pow(Math.cos((t * Math.PI) / 2), 3) * Math.cos(t * period);
+  };
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return fn;
+  }
+  return named(fn, 'elastic', { kind: 'elastic', n: bounciness });
 }
 
 /** Pulls back before moving forward. */
 function back(s = 1.70158): (t: number) => number {
-  return named(
-    (t: number) => {
-      'worklet';
-      return t * t * ((s + 1) * t - s);
-    },
-    'back',
-    { kind: 'back', n: s }
-  );
+  'worklet';
+  const fn = (t: number): number => {
+    'worklet';
+    return t * t * ((s + 1) * t - s);
+  };
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return fn;
+  }
+  return named(fn, 'back', { kind: 'back', n: s });
 }
 
 /** Four-segment bounce. */
@@ -167,6 +173,13 @@ function bounce(t: number): number {
 }
 
 function bezier(x1: number, y1: number, x2: number, y2: number): EasingFunctionFactory {
+  'worklet';
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return {
+      factory: () => cubicBezierEasing(x1, y1, x2, y2),
+      bezier: [x1, y1, x2, y2],
+    };
+  }
   return {
     factory: () =>
       named(cubicBezierEasing(x1, y1, x2, y2), `bezier(${x1}, ${y1}, ${x2}, ${y2})`, {
@@ -181,7 +194,12 @@ function bezier(x1: number, y1: number, x2: number, y2: number): EasingFunctionF
 }
 
 function bezierFn(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
-  return named(cubicBezierEasing(x1, y1, x2, y2), `bezier(${x1}, ${y1}, ${x2}, ${y2})`, {
+  'worklet';
+  const fn = cubicBezierEasing(x1, y1, x2, y2);
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return fn;
+  }
+  return named(fn, `bezier(${x1}, ${y1}, ${x2}, ${y2})`, {
     kind: 'bezier',
     x1,
     y1,
@@ -191,35 +209,41 @@ function bezierFn(x1: number, y1: number, x2: number, y2: number): (x: number) =
 }
 
 function in_(easing: EasingFunction): EasingFunction {
+  'worklet';
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return easing;
+  }
   const inner = (easing as NamedEasing).__uiEasingSpec;
   return named(easing, `${nameOf(easing)}.in`, inner ? { kind: 'in', inner } : undefined);
 }
 
 function out(easing: EasingFunction): EasingFunction {
+  'worklet';
+  const fn = (t: number): number => {
+    'worklet';
+    return 1 - easing(1 - t);
+  };
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return fn;
+  }
   const inner = (easing as NamedEasing).__uiEasingSpec;
-  return named(
-    (t: number) => {
-      'worklet';
-      return 1 - easing(1 - t);
-    },
-    `${nameOf(easing)}.out`,
-    inner ? { kind: 'out', inner } : undefined
-  );
+  return named(fn, `${nameOf(easing)}.out`, inner ? { kind: 'out', inner } : undefined);
 }
 
 function inOut(easing: EasingFunction): EasingFunction {
+  'worklet';
+  const fn = (t: number): number => {
+    'worklet';
+    if (t < 0.5) {
+      return easing(t * 2) / 2;
+    }
+    return 1 - easing((1 - t) * 2) / 2;
+  };
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return fn;
+  }
   const inner = (easing as NamedEasing).__uiEasingSpec;
-  return named(
-    (t: number) => {
-      'worklet';
-      if (t < 0.5) {
-        return easing(t * 2) / 2;
-      }
-      return 1 - easing((1 - t) * 2) / 2;
-    },
-    `${nameOf(easing)}.inOut`,
-    inner ? { kind: 'inOut', inner } : undefined
-  );
+  return named(fn, `${nameOf(easing)}.inOut`, inner ? { kind: 'inOut', inner } : undefined);
 }
 
 function nameOf(easing: EasingFunction): string {
@@ -228,17 +252,19 @@ function nameOf(easing: EasingFunction): string {
 
 /** Discretises a progress value into `n` steps. */
 function steps(n = 10, roundToNextStep = true): EasingFunction {
+  'worklet';
   const stepCount = Math.max(1, Math.floor(n));
-  return named(
-    (t: number) => {
-      const clamped = Math.min(Math.max(t, 0), 1);
-      const step = clamped * stepCount;
-      const index = roundToNextStep ? Math.ceil(step) : Math.floor(step);
-      return Math.min(index, stepCount) / stepCount;
-    },
-    `steps(${stepCount})`,
-    { kind: 'steps', n: stepCount, roundToNextStep }
-  );
+  const fn = (t: number): number => {
+    'worklet';
+    const clamped = Math.min(Math.max(t, 0), 1);
+    const step = clamped * stepCount;
+    const index = roundToNextStep ? Math.ceil(step) : Math.floor(step);
+    return Math.min(index, stepCount) / stepCount;
+  };
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+    return fn;
+  }
+  return named(fn, `steps(${stepCount})`, { kind: 'steps', n: stepCount, roundToNextStep });
 }
 
 export const Easing = {

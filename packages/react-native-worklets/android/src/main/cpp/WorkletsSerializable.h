@@ -158,10 +158,14 @@ class NativeSerializable {
   // Worklet payload.
   void setWorklet(uint64_t workletHash, std::string code) {
     workletHash_ = workletHash;
+    usesRecur_ = code.find("_recur") != std::string::npos;
+    usesClosure_ = code.find("this.__closure") != std::string::npos;
     code_ = std::move(code);
   }
   [[nodiscard]] uint64_t workletHash() const noexcept { return workletHash_; }
   [[nodiscard]] const std::string& code() const noexcept { return code_; }
+  [[nodiscard]] bool usesRecur() const noexcept { return usesRecur_; }
+  [[nodiscard]] bool usesClosure() const noexcept { return usesClosure_; }
 
   // Remote function payload.
   void setRemote(uint32_t runtimeId, uint32_t remoteId, std::string name) {
@@ -283,6 +287,8 @@ class NativeSerializable {
   size_t abvByteOffset_{0};
   size_t abvLength_{0};
   uint64_t workletHash_{0};
+  bool usesRecur_{false};
+  bool usesClosure_{false};
   uint32_t remoteRuntimeId_{0};
   uint32_t remoteId_{0};
   bool shouldPersistRemote_{false};

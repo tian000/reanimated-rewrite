@@ -477,15 +477,16 @@ std::optional<FrameValue> WorkletsCodec::encodeObject(RuntimeContext& context,
       return FrameValue::makeHandleRef(custom->handleSlot(), custom->handleGeneration(),
                                        static_cast<uint8_t>(SerializableKind::Custom));
     }
-    if (object.isHostObject(runtime)) {
-      const std::shared_ptr<NativeSerializable> hostRef =
-          host_.serializableForHostObject(context, object.getHostObject(runtime));
-      if (hostRef != nullptr && hostRef->hasHandle()) {
-        recordEncodedRef(hostRef->handleSlot(), hostRef->handleGeneration());
-        return FrameValue::makeHandleRef(hostRef->handleSlot(), hostRef->handleGeneration(),
-                                         static_cast<uint8_t>(SerializableKind::HostObject));
-      }
+  }
+  if (object.isHostObject(runtime)) {
+    const std::shared_ptr<NativeSerializable> hostRef =
+        host_.serializableForHostObject(context, object.getHostObject(runtime));
+    if (hostRef != nullptr && hostRef->hasHandle()) {
+      recordEncodedRef(hostRef->handleSlot(), hostRef->handleGeneration());
+      return FrameValue::makeHandleRef(hostRef->handleSlot(), hostRef->handleGeneration(),
+                                       static_cast<uint8_t>(SerializableKind::HostObject));
     }
+    return std::nullopt;
   }
   if (object.isArrayBuffer(runtime)) {
     const jsi::ArrayBuffer buffer = object.getArrayBuffer(runtime);
@@ -514,9 +515,6 @@ std::optional<FrameValue> WorkletsCodec::encodeObject(RuntimeContext& context,
     return FrameValue::makeError(stringProperty(runtime, object, "name"),
                                  stringProperty(runtime, object, "message"),
                                  stringProperty(runtime, object, "stack"));
-  }
-  if (object.isHostObject(runtime)) {
-    return std::nullopt;
   }
   return encodePlainObject(context, object, budget, depth);
 }

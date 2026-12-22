@@ -7,6 +7,7 @@
  */
 import type { MapperOutputs, MapperRawInputs, SharedValue } from './commonTypes';
 import { observeWrites, withRecorder } from './internal/subscribers';
+import { ensureUiReanimatedEngine, type UiRuntimeApi } from './internal/uiEngine';
 import { logger } from './logger';
 
 interface MapperRecord {
@@ -25,6 +26,48 @@ let flushScheduled = false;
 let observersAttached = false;
 
 const mappers = new Map<number, MapperRecord>();
+const uiBoundMappers = new Set<number>();
+
+function extractMutableIds(inputs: MapperRawInputs): number[] {
+  const ids: number[] = [];
+  const seen = new Set<number>();
+  const visit = (item: unknown): void => {
+    if (item === null || item === undefined || typeof item !== 'object') {
+      return;
+    }
+    const maybeId = (item as { __mutableId?: unknown }).__mutableId;
+    if (typeof maybeId === 'number' && maybeId > 0) {
+      if (!seen.has(maybeId)) {
+        seen.add(maybeId);
+        ids.push(maybeId);
+      }
+      return;
+    }
+    if (Array.isArray(item)) {
+      for (let i = 0; i < item.length; i += 1) {
+        visit(item[i]);
+      }
+    }
+  };
+  visit(inputs);
+  return ids;
+}
+
+function scheduleUiWorklet(fn: () => void): boolean {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const worklets = require('react-native-worklets') as {
+      scheduleOnUI?: (worklet: () => void) => void;
+    };
+    if (typeof worklets.scheduleOnUI === 'function') {
+      worklets.scheduleOnUI(fn);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
 
 function attachObservers(): void {
   if (observersAttached) {
@@ -158,8 +201,62 @@ export function startMapper(
   inputs: MapperRawInputs = [],
   outputs: MapperOutputs = []
 ): number {
-  if (mappers.size >= MAX_MAPPERS) {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __reanimatedUi?: UiRuntimeApi;
+  };
+  if (g._WORKLET === true && g.__reanimatedUi !== undefined) {
+    const depIds: number[] = [];
+    for (let i = 0; i < inputs.length; i += 1) {
+      const item = inputs[i] as { __mutableId?: unknown } | null | undefined;
+      if (item !== null && item !== undefined && typeof item.__mutableId === 'number' && item.__mutableId > 0) {
+        depIds.push(item.__mutableId);
+      }
+    }
+    return g.__reanimatedUi.startMapper(worklet, depIds, [], false, null, null, true);
+  }
+  if (mappers.size + uiBoundMappers.size >= MAX_MAPPERS) {
     throw new Error(`[react-native-reanimated] cannot start more than ${MAX_MAPPERS} mappers`);
+  }
+  const isWorklet =
+    typeof worklet === 'function' &&
+    typeof (worklet as unknown as { __workletHash?: unknown }).__workletHash === 'number';
+  if (isWorklet && ensureUiReanimatedEngine()) {
+    const id = nextMapperId;
+    nextMapperId += 1;
+    const depIds = extractMutableIds(inputs);
+    uiBoundMappers.add(id);
+    const scheduled = scheduleUiWorklet(() => {
+      'worklet';
+      const uiGlobal = globalThis as unknown as {
+        __reanimatedUi?: UiRuntimeApi;
+        __reanimatedUiTokens?: Record<number, number>;
+      };
+      if (uiGlobal.__reanimatedUi === undefined) {
+        return;
+      }
+      if (uiGlobal.__reanimatedUiTokens === undefined) {
+        uiGlobal.__reanimatedUiTokens = {};
+      }
+      if (uiGlobal.__reanimatedUiTokens[id] === -1) {
+        delete uiGlobal.__reanimatedUiTokens[id];
+        return;
+      }
+      uiGlobal.__reanimatedUiTokens[id] = uiGlobal.__reanimatedUi.startMapper(
+        worklet,
+        depIds,
+        [],
+        false,
+        null,
+        null,
+        true
+      );
+    });
+    if (scheduled) {
+      return id;
+    }
+    uiBoundMappers.delete(id);
   }
   attachObservers();
   const id = nextMapperId;
@@ -204,6 +301,35 @@ export function startMapper(
 
 /** Unregisters a mapper. */
 export function stopMapper(mapperID: number): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    _WORKLET?: boolean;
+    __reanimatedUi?: UiRuntimeApi;
+  };
+  if (g._WORKLET === true && g.__reanimatedUi !== undefined) {
+    g.__reanimatedUi.stopMapper(mapperID);
+    return;
+  }
+  if (uiBoundMappers.delete(mapperID)) {
+    scheduleUiWorklet(() => {
+      'worklet';
+      const uiGlobal = globalThis as unknown as {
+        __reanimatedUi?: UiRuntimeApi;
+        __reanimatedUiTokens?: Record<number, number>;
+      };
+      if (uiGlobal.__reanimatedUiTokens === undefined) {
+        uiGlobal.__reanimatedUiTokens = {};
+      }
+      const uiId = uiGlobal.__reanimatedUiTokens[mapperID];
+      if (uiId !== undefined && uiId > 0) {
+        delete uiGlobal.__reanimatedUiTokens[mapperID];
+        uiGlobal.__reanimatedUi?.stopMapper(uiId);
+      } else {
+        uiGlobal.__reanimatedUiTokens[mapperID] = -1;
+      }
+    });
+    return;
+  }
   const record = mappers.get(mapperID);
   if (record === undefined) {
     return;

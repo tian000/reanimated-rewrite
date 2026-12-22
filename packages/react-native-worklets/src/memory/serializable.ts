@@ -504,6 +504,22 @@ function cloneObjectUncached(
     return leaf(WorkletsModule.createSerializableHostObject(value));
   }
   if (prototype === null || prototype === Object.prototype) {
+    if (
+      isRemoteFunction(value) &&
+      typeof (value as { __remoteFunctionId?: unknown }).__remoteFunctionId ===
+        'number' &&
+      typeof (value as { __remoteRuntimeId?: unknown }).__remoteRuntimeId ===
+        'number'
+    ) {
+      return {
+        ref: WorkletsModule.createSerializableObject(
+          value,
+          shouldPersistRemote,
+          value
+        ),
+        holds: true,
+      };
+    }
     const fast = tryCreateSerializableNative(value, shouldPersistRemote, depth);
     if (fast !== undefined) {
       return fast;
