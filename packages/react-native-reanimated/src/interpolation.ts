@@ -76,34 +76,57 @@ export function interpolate(
   outputRange: readonly number[],
   type?: ExtrapolationType
 ): number {
-  validateRange(inputRange, 'interpolate');
-  if (outputRange.length === 1) {
-    logger.warn('interpolate(): outputRange must contain at least two values.');
+  'worklet';
+  if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET !== true) {
+    validateRange(inputRange, 'interpolate');
+    if (outputRange.length === 1) {
+      logger.warn('interpolate(): outputRange must contain at least two values.');
+      return outputRange[0];
+    }
+  } else if (outputRange.length === 1) {
     return outputRange[0];
   }
 
-  const { extrapolateLeft, extrapolateRight } = resolveExtrapolation(type);
+  let extrapolateLeft = 'extend';
+  let extrapolateRight = 'extend';
+  if (type !== undefined && type !== null) {
+    if (typeof type === 'string' || typeof type === 'number') {
+      extrapolateLeft = String(type);
+      extrapolateRight = String(type);
+    } else {
+      extrapolateLeft = String(type.extrapolateLeft ?? 'extend');
+      extrapolateRight = String(type.extrapolateRight ?? 'extend');
+    }
+  }
+
   const firstInput = inputRange[0];
   const lastInput = inputRange[inputRange.length - 1];
 
   if (value < firstInput) {
-    if (extrapolateLeft === Extrapolation.CLAMP) {
+    if (extrapolateLeft === 'clamp') {
       return outputRange[0];
     }
-    if (extrapolateLeft === Extrapolation.IDENTITY) {
+    if (extrapolateLeft === 'identity') {
       return value;
     }
   } else if (value > lastInput) {
     const lastOutput = outputRange[Math.min(outputRange.length, inputRange.length) - 1];
-    if (extrapolateRight === Extrapolation.CLAMP) {
+    if (extrapolateRight === 'clamp') {
       return lastOutput;
     }
-    if (extrapolateRight === Extrapolation.IDENTITY) {
+    if (extrapolateRight === 'identity') {
       return value;
     }
   }
 
-  const segment = findSegment(inputRange, value);
+  const lastIndex = inputRange.length - 2;
+  let segment = Math.max(0, lastIndex);
+  for (let index = 0; index <= lastIndex; index += 1) {
+    if (value <= inputRange[index + 1]) {
+      segment = index;
+      break;
+    }
+  }
   const inputMin = inputRange[segment];
   const inputMax = inputRange[segment + 1];
   const outputMin = outputRange[segment];
@@ -118,6 +141,7 @@ export function interpolate(
 
 /** Limits `value` to the inclusive `[min, max]` range. */
 export function clamp(value: number, min: number, max: number): number {
+  'worklet';
   return Math.min(Math.max(value, min), max);
 }
 

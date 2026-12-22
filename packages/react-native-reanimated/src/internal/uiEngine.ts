@@ -1358,20 +1358,30 @@ export function installUiReanimatedEngine(): boolean {
     if (isFlushingMappers) return;
     isFlushingMappers = true;
     flushPending = false;
+    const ranThisFlush: Record<number, true> = {};
     try {
       const proxy = g.__reanimatedModuleProxy;
       for (let pass = 0; pass < 16 && hasDirtyUiMappers(); pass += 1) {
-        if (proxy !== undefined && typeof proxy.runUiFrameTick === 'function') {
-          const mpKeys = Object.keys(mappers);
-          for (let i = 0; i < mpKeys.length; i += 1) {
-            const mp = mappers[Number(mpKeys[i])]!;
-            if (!mp.disposed && mp.dirty && mp.coreId > 0) {
-              proxy.markUiMapperDirty?.(mp.coreId);
+        let anyEligible = false;
+        const mpKeys = Object.keys(mappers);
+        for (let i = 0; i < mpKeys.length; i += 1) {
+          const mp = mappers[Number(mpKeys[i])]!;
+          if (!mp.disposed && mp.dirty) {
+            if (ranThisFlush[mp.id]) {
+              mp.dirty = false;
+            } else {
+              ranThisFlush[mp.id] = true;
+              anyEligible = true;
+              if (proxy !== undefined && mp.coreId > 0) {
+                proxy.markUiMapperDirty?.(mp.coreId);
+              }
             }
           }
+        }
+        if (!anyEligible) break;
+        if (proxy !== undefined && typeof proxy.runUiFrameTick === 'function') {
           proxy.runUiFrameTick(nowMs, dispatchCoreMapper);
         } else {
-          const mpKeys = Object.keys(mappers);
           for (let i = 0; i < mpKeys.length; i += 1) {
             const mp = mappers[Number(mpKeys[i])]!;
             if (!mp.disposed && mp.dirty) {
@@ -1393,7 +1403,7 @@ export function installUiReanimatedEngine(): boolean {
     let anyDirty = false;
     for (let i = 0; i < depKeys.length; i += 1) {
       const mp = mappers[Number(depKeys[i])];
-      if (mp !== undefined && !mp.disposed) {
+      if (mp !== undefined && !mp.disposed && mp.id !== activeMapperId) {
         mp.dirty = true;
         anyDirty = true;
         if (proxy !== undefined && typeof proxy.markUiMapperDirty === 'function' && mp.coreId > 0) {

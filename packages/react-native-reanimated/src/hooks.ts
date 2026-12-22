@@ -1147,7 +1147,9 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
   const lastDepsRef = React.useRef<string>(depsKey);
   if (processedRef.current === null || lastDepsRef.current !== depsKey) {
     lastDepsRef.current = depsKey;
-    processedRef.current = (event: { nativeEvent: Record<string, unknown> }): void => {
+    const scrollProcessed: ScrollHandlerProcessed = (event: {
+      nativeEvent: Record<string, unknown>;
+    }): void => {
       const normalized = normalizeScrollEvent(event as Record<string, unknown>);
       const name = String(normalized.eventName ?? 'onScroll');
       const handler = handlersRef.current[name as keyof ScrollHandlers<Context>];
@@ -1155,6 +1157,23 @@ export function useAnimatedScrollHandler<Context extends Record<string, unknown>
         handler(normalized, contextRef.current as Context);
       }
     };
+    const scrollEventHandler = new WorkletEventHandler<Record<string, unknown>>(
+      (event) => {
+        const normalized = normalizeScrollEvent(event);
+        const name = String(normalized.eventName ?? 'onScroll');
+        const handler = handlersRef.current[name as keyof ScrollHandlers<Context>];
+        if (typeof handler === 'function') {
+          handler(normalized, contextRef.current as Context);
+        }
+      },
+      ['onScroll', 'onScrollBeginDrag', 'onScrollEndDrag', 'onMomentumScrollBegin', 'onMomentumScrollEnd']
+    );
+    Object.defineProperty(scrollProcessed, 'workletEventHandler', {
+      value: scrollEventHandler,
+      enumerable: false,
+      configurable: true,
+    });
+    processedRef.current = scrollProcessed;
   }
 
   const handlerIdRef = React.useRef<number>(-1);
@@ -1563,6 +1582,11 @@ export function useEvent<Event extends object, Context extends Record<string, un
     const processed = (event: Event, context?: Context): void => {
       handler(event, context);
     };
+    Object.defineProperty(processed, 'workletEventHandler', {
+      value: eventHandler,
+      enumerable: false,
+      configurable: true,
+    });
     stateRef.current = { eventHandler, processed };
   }
   const state = stateRef.current;
@@ -1582,13 +1606,29 @@ export function useComposedEventHandler<Event extends object, Context extends Re
   handlersRef.current = handlers;
   const composedRef = React.useRef<((event: Event, context?: Context) => void) | null>(null);
   if (composedRef.current === null) {
-    composedRef.current = (event: Event, context?: Context): void => {
+    const composed = (event: Event, context?: Context): void => {
       for (const handler of handlersRef.current) {
         if (typeof handler === 'function') {
           handler(event, context);
         }
       }
     };
+    const composedEventHandler = new WorkletEventHandler<Event>(
+      (event) => {
+        for (const handler of handlersRef.current) {
+          if (typeof handler === 'function') {
+            handler(event);
+          }
+        }
+      },
+      []
+    );
+    Object.defineProperty(composed, 'workletEventHandler', {
+      value: composedEventHandler,
+      enumerable: false,
+      configurable: true,
+    });
+    composedRef.current = composed;
   }
   return composedRef.current;
 }

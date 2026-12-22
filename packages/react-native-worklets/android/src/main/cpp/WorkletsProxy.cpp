@@ -769,6 +769,19 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
       const std::shared_ptr<NativeSerializable> encoded = engine->encodeValue(context, next);
       if (encoded != nullptr && encoded->payload() != nullptr) {
         slot->write(encoded->payload(), encoded);
+      } else if (next.isObject() && next.getObject(runtime).isHostObject(runtime)) {
+        const std::shared_ptr<NativeSerializable> hostRef =
+            engine->mintHostObject(context, next.getObject(runtime).getHostObject(runtime));
+        if (hostRef != nullptr && hostRef->hasHandle()) {
+          std::optional<reanimated_core::Frame> wrapped = reanimated_core::Frame::create(
+              reanimated_core::FrameValue::makeHandleRef(
+                  hostRef->handleSlot(), hostRef->handleGeneration(),
+                  static_cast<uint8_t>(SerializableKind::HostObject)));
+          if (wrapped.has_value()) {
+            slot->write(std::make_shared<const reanimated_core::Frame>(std::move(*wrapped)),
+                        hostRef);
+          }
+        }
       }
       return jsi::Value::undefined();
     }
