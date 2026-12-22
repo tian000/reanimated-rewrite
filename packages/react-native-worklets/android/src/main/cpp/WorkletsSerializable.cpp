@@ -75,20 +75,21 @@ SynchronizableValue SynchronizableSlot::takeDirty() {
   waitUntilUnlockedLocked(guard);
   dirty_ = false;
   reads_ += 1;
-  return SynchronizableValue{scalarKind_, numberValue_, boolValue_, frame_};
+  return SynchronizableValue{scalarKind_, numberValue_, boolValue_, frame_, hostObject_};
 }
 
 SynchronizableValue SynchronizableSlot::read() {
   std::unique_lock<std::mutex> guard(mu_);
   waitUntilUnlockedLocked(guard);
   reads_ += 1;
-  return SynchronizableValue{scalarKind_, numberValue_, boolValue_, frame_};
+  return SynchronizableValue{scalarKind_, numberValue_, boolValue_, frame_, hostObject_};
 }
 
 void SynchronizableSlot::write(std::shared_ptr<const reanimated_core::Frame> next,
                                std::shared_ptr<NativeSerializable> owner) {
   RW_ASSERT(next != nullptr);
   std::shared_ptr<NativeSerializable> droppedOwner;
+  std::shared_ptr<facebook::jsi::HostObject> droppedHost;
   {
     std::unique_lock<std::mutex> guard(mu_);
     waitUntilUnlockedLocked(guard);
@@ -96,15 +97,18 @@ void SynchronizableSlot::write(std::shared_ptr<const reanimated_core::Frame> nex
     frame_ = std::move(next);
     droppedOwner = std::move(frameOwner_);
     frameOwner_ = std::move(owner);
+    droppedHost = std::move(hostObject_);
     dirty_ = true;
     writes_ += 1;
   }
-  // P5: release previous owner outside mu_.
+  // P5: release previous owners outside mu_.
   droppedOwner.reset();
+  droppedHost.reset();
 }
 
 void SynchronizableSlot::writeNumber(double value) {
   std::shared_ptr<NativeSerializable> droppedOwner;
+  std::shared_ptr<facebook::jsi::HostObject> droppedHost;
   {
     std::unique_lock<std::mutex> guard(mu_);
     waitUntilUnlockedLocked(guard);
@@ -112,14 +116,17 @@ void SynchronizableSlot::writeNumber(double value) {
     numberValue_ = value;
     frame_.reset();
     droppedOwner = std::move(frameOwner_);
+    droppedHost = std::move(hostObject_);
     dirty_ = true;
     writes_ += 1;
   }
   droppedOwner.reset();
+  droppedHost.reset();
 }
 
 void SynchronizableSlot::writeBool(bool value) {
   std::shared_ptr<NativeSerializable> droppedOwner;
+  std::shared_ptr<facebook::jsi::HostObject> droppedHost;
   {
     std::unique_lock<std::mutex> guard(mu_);
     waitUntilUnlockedLocked(guard);
@@ -127,10 +134,30 @@ void SynchronizableSlot::writeBool(bool value) {
     boolValue_ = value;
     frame_.reset();
     droppedOwner = std::move(frameOwner_);
+    droppedHost = std::move(hostObject_);
     dirty_ = true;
     writes_ += 1;
   }
   droppedOwner.reset();
+  droppedHost.reset();
+}
+
+void SynchronizableSlot::writeHostObject(std::shared_ptr<facebook::jsi::HostObject> hostObject) {
+  std::shared_ptr<NativeSerializable> droppedOwner;
+  std::shared_ptr<facebook::jsi::HostObject> droppedHost;
+  {
+    std::unique_lock<std::mutex> guard(mu_);
+    waitUntilUnlockedLocked(guard);
+    scalarKind_ = SynchronizableScalarKind::HostObject;
+    frame_.reset();
+    droppedOwner = std::move(frameOwner_);
+    droppedHost = std::move(hostObject_);
+    hostObject_ = std::move(hostObject);
+    dirty_ = true;
+    writes_ += 1;
+  }
+  droppedOwner.reset();
+  droppedHost.reset();
 }
 
 bool SynchronizableSlot::lock() {

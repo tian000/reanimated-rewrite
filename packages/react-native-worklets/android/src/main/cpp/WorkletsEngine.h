@@ -154,6 +154,11 @@ class WorkletsEngine final : public CodecHost,
   // Encodes `value` into a new payload of kind Value. nullptr on failure.
   std::shared_ptr<NativeSerializable> encodeValue(RuntimeContext& context,
                                                  const facebook::jsi::Value& value);
+  std::shared_ptr<NativeSerializable> encodeEphemeralValue(RuntimeContext& context,
+                                                           const facebook::jsi::Value& value);
+  std::shared_ptr<NativeSerializable> encodePlainNative(RuntimeContext& context,
+                                                        const facebook::jsi::Value& value,
+                                                        bool shouldPersistRemote);
   std::shared_ptr<NativeSerializable> mintEmpty(SerializableKind kind);
   std::shared_ptr<NativeSerializable> mintValueFrame(RuntimeContext& context,
                                                      std::shared_ptr<const reanimated_core::Frame> frame);

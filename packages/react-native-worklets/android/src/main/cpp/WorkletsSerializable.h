@@ -64,6 +64,7 @@ enum class SynchronizableScalarKind : uint8_t {
   Frame = 0,
   Number = 1,
   Bool = 2,
+  HostObject = 3,
 };
 
 struct SynchronizableValue {
@@ -71,6 +72,7 @@ struct SynchronizableValue {
   double numberValue{0.0};
   bool boolValue{false};
   std::shared_ptr<const reanimated_core::Frame> frame;
+  std::shared_ptr<facebook::jsi::HostObject> hostObject;
 };
 
 class NativeSerializable;
@@ -96,6 +98,7 @@ class SynchronizableSlot {
              std::shared_ptr<NativeSerializable> owner = nullptr);
   void writeNumber(double value);
   void writeBool(bool value);
+  void writeHostObject(std::shared_ptr<facebook::jsi::HostObject> hostObject);
 
   // Explicit lock/unlock pair of the published API. Blocks foreign threads
   // until the lock owner unlocks; recursive for the owning thread.
@@ -116,6 +119,7 @@ class SynchronizableSlot {
   bool boolValue_{false};
   std::shared_ptr<const reanimated_core::Frame> frame_;
   std::shared_ptr<NativeSerializable> frameOwner_;
+  std::shared_ptr<facebook::jsi::HostObject> hostObject_;
   bool dirty_{true};
   bool isFixed_{false};
   std::thread::id lockOwner_{};

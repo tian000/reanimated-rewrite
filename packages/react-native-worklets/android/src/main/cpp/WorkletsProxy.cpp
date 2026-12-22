@@ -19,6 +19,7 @@ const std::vector<const char*> kMethodNames = {
     "loadUnpackersWithCode",
     "loadUnpackersWithBytecode",
     "createSerializableImport",
+    "createSerializableNative",
     "createSerializableString",
     "createSerializableNumber",
     "createSerializableBoolean",
@@ -238,6 +239,14 @@ jsi::Value dispatchFactory(const EnginePtr& engine, RuntimeContext& context, con
                            const jsi::Value* args, size_t count, bool& handled) {
   jsi::Runtime& runtime = *context.runtime;
   handled = true;
+  if (name == "createSerializableNative") {
+    std::shared_ptr<NativeSerializable> payload = engine->encodePlainNative(
+        context, argAt(runtime, args, count, 0), boolArg(args, count, 1));
+    if (payload == nullptr) {
+      return jsi::Value::undefined();
+    }
+    return referenceOf(engine, context, payload);
+  }
   if (name == "createSerializableString") {
     return referenceOf(engine, context,
                        engine->mintValueFrame(context,
@@ -740,6 +749,11 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
           return jsi::Value(stored.numberValue);
         case SynchronizableScalarKind::Bool:
           return jsi::Value(stored.boolValue);
+        case SynchronizableScalarKind::HostObject:
+          if (stored.hostObject == nullptr) {
+            return jsi::Value::undefined();
+          }
+          return jsi::Value(jsi::Object::createFromHostObject(runtime, stored.hostObject));
         case SynchronizableScalarKind::Frame:
           break;
       }
@@ -766,22 +780,16 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
         slot->writeBool(next.getBool());
         return jsi::Value::undefined();
       }
-      const std::shared_ptr<NativeSerializable> encoded = engine->encodeValue(context, next);
+      if (next.isObject() && next.getObject(runtime).isHostObject(runtime)) {
+        const std::shared_ptr<jsi::HostObject> hostObj = next.getObject(runtime).getHostObject(runtime);
+        if (dynamic_cast<const SerializableRefHostObject*>(hostObj.get()) == nullptr) {
+          slot->writeHostObject(hostObj);
+          return jsi::Value::undefined();
+        }
+      }
+      const std::shared_ptr<NativeSerializable> encoded = engine->encodeEphemeralValue(context, next);
       if (encoded != nullptr && encoded->payload() != nullptr) {
         slot->write(encoded->payload(), encoded);
-      } else if (next.isObject() && next.getObject(runtime).isHostObject(runtime)) {
-        const std::shared_ptr<NativeSerializable> hostRef =
-            engine->mintHostObject(context, next.getObject(runtime).getHostObject(runtime));
-        if (hostRef != nullptr && hostRef->hasHandle()) {
-          std::optional<reanimated_core::Frame> wrapped = reanimated_core::Frame::create(
-              reanimated_core::FrameValue::makeHandleRef(
-                  hostRef->handleSlot(), hostRef->handleGeneration(),
-                  static_cast<uint8_t>(SerializableKind::HostObject)));
-          if (wrapped.has_value()) {
-            slot->write(std::make_shared<const reanimated_core::Frame>(std::move(*wrapped)),
-                        hostRef);
-          }
-        }
       }
       return jsi::Value::undefined();
     }

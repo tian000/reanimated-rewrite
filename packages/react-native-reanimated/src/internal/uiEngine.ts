@@ -1234,7 +1234,13 @@ export function installUiReanimatedEngine(): boolean {
         proxy.setViewStyle(tag, style);
       }
     }
-    if (proxy !== undefined && typeof proxy.flushViewOverlay === 'function' && tags.length > 0) {
+    if (
+      proxy !== undefined &&
+      typeof proxy.flushViewOverlay === 'function' &&
+      tags.length > 0 &&
+      (activeTickTs === null ||
+        (g as unknown as { originalUpdateProps?: unknown }).originalUpdateProps !== undefined)
+    ) {
       proxy.flushViewOverlay();
     }
     if (typeof g._updateProps === 'function' && tags.length > 0) {

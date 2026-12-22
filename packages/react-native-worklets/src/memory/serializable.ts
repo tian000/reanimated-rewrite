@@ -418,18 +418,56 @@ function cloneObject(
   }
 }
 
+function tryCreateSerializableNative(
+  value: object,
+  shouldPersistRemote: boolean,
+  depth: number
+): Clone | undefined {
+  if (depth !== 0) {
+    return undefined;
+  }
+  const nativeFn = (
+    WorkletsModule as unknown as {
+      createSerializableNative?: (
+        val: unknown,
+        persist: boolean
+      ) => SerializableRef<unknown> | undefined;
+    }
+  ).createSerializableNative;
+  if (typeof nativeFn !== 'function') {
+    return undefined;
+  }
+  const ref = nativeFn(value, shouldPersistRemote);
+  if (ref === undefined) {
+    return undefined;
+  }
+  return { ref, holds: false };
+}
+
 function cloneObjectUncached(
   value: object,
   shouldPersistRemote: boolean,
   depth: number
 ): Clone {
   if (Array.isArray(value)) {
+    const fast = tryCreateSerializableNative(value, shouldPersistRemote, depth);
+    if (fast !== undefined) {
+      return fast;
+    }
     return cloneArrayElements(value, shouldPersistRemote, depth);
   }
   if (value instanceof Map) {
+    const fast = tryCreateSerializableNative(value, shouldPersistRemote, depth);
+    if (fast !== undefined) {
+      return fast;
+    }
     return cloneMapEntries(value, shouldPersistRemote, depth);
   }
   if (value instanceof Set) {
+    const fast = tryCreateSerializableNative(value, shouldPersistRemote, depth);
+    if (fast !== undefined) {
+      return fast;
+    }
     return cloneSetElements(value, shouldPersistRemote, depth);
   }
   if (value instanceof RegExp) {
@@ -466,6 +504,10 @@ function cloneObjectUncached(
     return leaf(WorkletsModule.createSerializableHostObject(value));
   }
   if (prototype === null || prototype === Object.prototype) {
+    const fast = tryCreateSerializableNative(value, shouldPersistRemote, depth);
+    if (fast !== undefined) {
+      return fast;
+    }
     return clonePlainObject(value, shouldPersistRemote, depth);
   }
   return cloneUnsupported(value);

@@ -1675,6 +1675,37 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::encodeValue(RuntimeContext& 
   return payload;
 }
 
+std::shared_ptr<NativeSerializable> WorkletsEngine::encodeEphemeralValue(
+    RuntimeContext& context, const jsi::Value& value) {
+  std::vector<std::pair<uint32_t, uint32_t>> childRefs;
+  std::shared_ptr<const reanimated_core::Frame> frame = codec_.encode(context, value, &childRefs);
+  if (frame == nullptr) {
+    return nullptr;
+  }
+  auto payload = std::make_shared<NativeSerializable>(SerializableKind::Value);
+  payload->setPayload(std::move(frame));
+  if (!childRefs.empty()) {
+    payload->adoptChildRefs(weak_from_this(), &serializables_, std::move(childRefs));
+  }
+  return payload;
+}
+
+std::shared_ptr<NativeSerializable> WorkletsEngine::encodePlainNative(
+    RuntimeContext& context, const jsi::Value& value, bool shouldPersistRemote) {
+  reanimated_core::assertNoCoreLockHeldForJsi();
+  RW_ASSERT(context.runtime != nullptr);
+  std::optional<reanimated_core::Frame> frame = context.bridge.encode(*context.runtime, value);
+  if (!frame.has_value()) {
+    return nullptr;
+  }
+  std::shared_ptr<NativeSerializable> payload =
+      mintValueFrame(context, std::make_shared<const reanimated_core::Frame>(std::move(*frame)));
+  if (payload != nullptr) {
+    payload->setShouldPersistRemote(shouldPersistRemote);
+  }
+  return payload;
+}
+
 jsi::Value WorkletsEngine::makeReference(RuntimeContext& context,
                                          const std::shared_ptr<NativeSerializable>& payload) {
   jsi::Runtime& runtime = *context.runtime;
@@ -2850,6 +2881,11 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
         return jsi::Value(stored.numberValue);
       case SynchronizableScalarKind::Bool:
         return jsi::Value(stored.boolValue);
+      case SynchronizableScalarKind::HostObject:
+        if (stored.hostObject == nullptr) {
+          return jsi::Value::undefined();
+        }
+        return jsi::Value(jsi::Object::createFromHostObject(rt, stored.hostObject));
       case SynchronizableScalarKind::Frame:
         break;
     }
@@ -2894,7 +2930,15 @@ jsi::Value WorkletsEngine::materializeSynchronizable(
       slot->writeBool(next.getBool());
       return;
     }
-    std::shared_ptr<NativeSerializable> encoded = engine.encodeValue(context, next);
+    jsi::Runtime& rt = *context.runtime;
+    if (next.isObject() && next.getObject(rt).isHostObject(rt)) {
+      const std::shared_ptr<jsi::HostObject> hostObj = next.getObject(rt).getHostObject(rt);
+      if (dynamic_cast<const SerializableRefHostObject*>(hostObj.get()) == nullptr) {
+        slot->writeHostObject(hostObj);
+        return;
+      }
+    }
+    std::shared_ptr<NativeSerializable> encoded = engine.encodeEphemeralValue(context, next);
     if (encoded != nullptr && encoded->payload() != nullptr) {
       slot->write(encoded->payload(), std::move(encoded));
     }
@@ -3003,28 +3047,25 @@ std::shared_ptr<NativeSerializable> WorkletsEngine::mintShareable(
 std::shared_ptr<NativeSerializable> WorkletsEngine::mintSynchronizable(RuntimeContext& context,
                                                                      const jsi::Value& initial,
                                                                      bool isFixed) {
+  jsi::Runtime& runtime = *context.runtime;
+  if (initial.isObject() && initial.getObject(runtime).isHostObject(runtime)) {
+    const std::shared_ptr<jsi::HostObject> hostObj = initial.getObject(runtime).getHostObject(runtime);
+    if (dynamic_cast<const SerializableRefHostObject*>(hostObj.get()) == nullptr) {
+      std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::Synchronizable);
+      if (payload == nullptr) {
+        return nullptr;
+      }
+      auto slot = std::make_shared<SynchronizableSlot>(WorkletsCodec::encodeUndefined(), isFixed);
+      slot->writeHostObject(hostObj);
+      payload->setSynchronizable(std::move(slot));
+      return payload;
+    }
+  }
   std::vector<std::pair<uint32_t, uint32_t>> childRefs;
   std::shared_ptr<const reanimated_core::Frame> frame =
       codec_.encode(context, initial, &childRefs);
   if (frame == nullptr) {
-    jsi::Runtime& runtime = *context.runtime;
-    if (initial.isObject() && initial.getObject(runtime).isHostObject(runtime)) {
-      const std::shared_ptr<NativeSerializable> hostRef =
-          mintHostObject(context, initial.getObject(runtime).getHostObject(runtime));
-      if (hostRef != nullptr && hostRef->hasHandle()) {
-        childRefs.emplace_back(hostRef->handleSlot(), hostRef->handleGeneration());
-        std::optional<reanimated_core::Frame> wrapped = reanimated_core::Frame::create(
-            reanimated_core::FrameValue::makeHandleRef(
-                hostRef->handleSlot(), hostRef->handleGeneration(),
-                static_cast<uint8_t>(SerializableKind::HostObject)));
-        if (wrapped.has_value()) {
-          frame = std::make_shared<const reanimated_core::Frame>(std::move(*wrapped));
-        }
-      }
-    }
-    if (frame == nullptr) {
-      frame = WorkletsCodec::encodeUndefined();
-    }
+    frame = WorkletsCodec::encodeUndefined();
   }
   std::shared_ptr<NativeSerializable> payload = mintEmpty(SerializableKind::Synchronizable);
   if (payload == nullptr) {

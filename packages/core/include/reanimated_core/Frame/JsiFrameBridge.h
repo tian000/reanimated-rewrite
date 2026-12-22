@@ -520,6 +520,27 @@ class JsiFrameBridge {
     return object;
   }
 
+  [[nodiscard]] static bool isPlainObjectPrototype(facebook::jsi::Runtime& runtime,
+                                                   const facebook::jsi::Object& object) {
+    const facebook::jsi::Value objectVal = runtime.global().getProperty(runtime, "Object");
+    if (!objectVal.isObject()) {
+      return true;
+    }
+    const facebook::jsi::Object objectCtor = objectVal.asObject(runtime);
+    const facebook::jsi::Value getProtoVal = objectCtor.getProperty(runtime, "getPrototypeOf");
+    if (!getProtoVal.isObject() || !getProtoVal.asObject(runtime).isFunction(runtime)) {
+      return true;
+    }
+    const facebook::jsi::Value proto =
+        getProtoVal.asObject(runtime).asFunction(runtime).call(
+            runtime, facebook::jsi::Value(runtime, object));
+    if (proto.isNull()) {
+      return true;
+    }
+    const facebook::jsi::Value objProto = objectCtor.getProperty(runtime, "prototype");
+    return facebook::jsi::Value::strictEquals(runtime, proto, objProto);
+  }
+
   std::optional<FrameValue> encodeValue(facebook::jsi::Runtime& runtime,
                                         const facebook::jsi::Value& value, EncodeBudget& budget,
                                         uint32_t depth) {
@@ -683,6 +704,9 @@ class JsiFrameBridge {
       }
       budget.leaveContainer(identity);
       return FrameValue::makeSet(std::move(out));
+    }
+    if (!isPlainObjectPrototype(runtime, object)) {
+      return std::nullopt;
     }
     if (!budget.enterContainer(identity)) {
       return std::nullopt;
