@@ -396,6 +396,61 @@ function createStyleUpdater<Style extends StyleProps>(
   };
 }
 
+function extractWorkletDeps(dependencies: DependencyList, worklets: unknown[]): readonly unknown[] {
+  if (dependencies !== undefined) {
+    if (dependencies.length > MAX_DEPENDENCIES) {
+      throw new Error(
+        `[react-native-reanimated] a dependency list cannot be longer than ${MAX_DEPENDENCIES} entries`
+      );
+    }
+    return dependencies;
+  }
+  const deps: unknown[] = [];
+  for (let i = 0; i < worklets.length; i += 1) {
+    const w = worklets[i] as
+      | { __closure?: Record<string, unknown>; __workletHash?: unknown }
+      | null
+      | undefined;
+    if (w !== null && w !== undefined && (typeof w === 'function' || typeof w === 'object')) {
+      if (w.__workletHash !== undefined) {
+        deps.push(w.__workletHash);
+      }
+      const closure = w.__closure;
+      if (closure !== null && closure !== undefined && typeof closure === 'object') {
+        const keys = Object.keys(closure);
+        for (let j = 0; j < keys.length; j += 1) {
+          deps.push(closure[keys[j]!]);
+        }
+      }
+    }
+  }
+  return deps;
+}
+
+function useWorkletDepsVersion(dependencies: DependencyList, ...worklets: unknown[]): number {
+  const React = getReact();
+  const nextDeps = extractWorkletDeps(dependencies, worklets);
+  const stateRef = React.useRef<{ deps: readonly unknown[]; version: number } | null>(null);
+  if (stateRef.current === null) {
+    stateRef.current = { deps: nextDeps, version: 1 };
+    return 1;
+  }
+  const prevDeps = stateRef.current.deps;
+  let changed = prevDeps.length !== nextDeps.length;
+  if (!changed) {
+    for (let i = 0; i < nextDeps.length; i += 1) {
+      if (!Object.is(prevDeps[i], nextDeps[i])) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (changed) {
+    stateRef.current = { deps: nextDeps, version: stateRef.current.version + 1 };
+  }
+  return stateRef.current.version;
+}
+
 function dependenciesKey(dependencies: DependencyList): string {
   if (dependencies === undefined) {
     return 'none';
@@ -575,7 +630,7 @@ export function useAnimatedStyle<Style extends StyleProps>(
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, dependenciesKey(dependencies)]);
+  }, [state, useWorkletDepsVersion(dependencies, updater)]);
 
   return state.handle;
 }
@@ -700,7 +755,7 @@ export const useAnimatedProps = <Props extends object>(
       stopMapper(mapperId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, dependenciesKey(dependencies)]);
+  }, [state, useWorkletDepsVersion(dependencies, updater)]);
 
   if (!(ANIMATED_PROPS_MARKER in target)) {
     Object.defineProperty(target, ANIMATED_PROPS_MARKER, {
@@ -772,7 +827,7 @@ export function useDerivedValue<Value>(
       stopMapper(mapperId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value, dependenciesKey(dependencies)]);
+  }, [value, useWorkletDepsVersion(dependencies, updater)]);
 
   return value as SharedValue<Value> & { readonly __derivedValue: true };
 }
@@ -820,7 +875,7 @@ export function useAnimatedReaction<PreparedResult>(
       stopMapper(mapperId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dependenciesKey(dependencies)]);
+  }, [useWorkletDepsVersion(dependencies, prepare, react)]);
 }
 
 export type AnimatedRefObserver = (tag: number | null) => (() => void) | undefined;

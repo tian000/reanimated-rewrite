@@ -201,6 +201,7 @@ const ALL_GATES = [
   'device/external-memory-pressure',
   'device/large-data-tick-churn',
   'device/warm-cache-and-roundtrip',
+  'device/phantom-chart-contracts',
 ];
 // Diagnostics / extra gates: run when named with --only.
 const DIAG_GATES = ['device/mount-churn-curve', 'device/ui-stall-immunity'];

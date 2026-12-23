@@ -151,7 +151,11 @@ export function registerFrameCallback(callback: (frameInfo: FrameInfo) => void):
                 timeSinceFirstFrame: Math.max(0, ts - item.startTime),
               };
               item.lastTime = ts;
-              item.cb(info);
+              try {
+                item.cb(info);
+              } catch (err) {
+                console.log('[reanimated-ui-framecb-err]', String(err));
+              }
             }
             if (
               anyActive &&
@@ -181,6 +185,25 @@ export function updateFrameCallback(id: number, callback: (frameInfo: FrameInfo)
   if (entry !== undefined) {
     entry.callback = callback;
   }
+  if (isNativeUiAvailable()) {
+    scheduleOnNativeUi(
+      (cbId: number, nextCb: (info: FrameInfo) => void) => {
+        'worklet';
+        const g = globalThis as unknown as {
+          __reanimatedUiFrameCallbacks?: Record<
+            number,
+            { active: boolean; cb: (info: FrameInfo) => void; startTime: number | null; lastTime: number | null }
+          >;
+        };
+        const item = g.__reanimatedUiFrameCallbacks?.[cbId];
+        if (item !== undefined) {
+          item.cb = nextCb;
+        }
+      },
+      id,
+      callback
+    );
+  }
 }
 
 /** Starts or stops a frame callback without unregistering it. */
@@ -194,11 +217,28 @@ export function setFrameCallbackActive(id: number, active: boolean): void {
       (cbId: number, nextActive: boolean) => {
         'worklet';
         const g = globalThis as unknown as {
-          __reanimatedUiFrameCallbacks?: Record<number, { active: boolean }>;
+          __reanimatedUiFrameCallbacks?: Record<
+            number,
+            { active: boolean; cb: (info: FrameInfo) => void; startTime: number | null; lastTime: number | null }
+          >;
+          __reanimatedUiFrameLoopRunning?: boolean;
+          __reanimatedUiFrameStep?: (ts: number) => void;
+          requestAnimationFrame?: (fn: (ts: number) => void) => number;
         };
         const item = g.__reanimatedUiFrameCallbacks?.[cbId];
         if (item !== undefined) {
           item.active = nextActive;
+          if (nextActive) {
+            item.lastTime = null;
+            if (
+              !g.__reanimatedUiFrameLoopRunning &&
+              typeof g.requestAnimationFrame === 'function' &&
+              typeof g.__reanimatedUiFrameStep === 'function'
+            ) {
+              g.__reanimatedUiFrameLoopRunning = true;
+              g.requestAnimationFrame(g.__reanimatedUiFrameStep);
+            }
+          }
         }
       },
       id,

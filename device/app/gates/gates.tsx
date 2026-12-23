@@ -5,20 +5,34 @@
  * device/scripts/run-gates.mjs at the `ctx.sample(label)` points; `phases` tell the
  * driver which sample pairs to diff.
  */
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, {
+  Easing,
   makeMutable,
   scrollTo,
+  startMapper,
+  stopMapper,
   useAnimatedRef,
   useAnimatedScrollHandler,
   useAnimatedStyle,
+  useDerivedValue,
   useFrameCallback,
   useSharedValue,
+  withDelay,
   withTiming,
+  type FrameInfo,
   type SharedValue,
 } from 'react-native-reanimated';
-import { createSerializable, runOnUI, runOnUIAsync, runOnUISync, scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
+import {
+  createSerializable,
+  createSynchronizable,
+  runOnUI,
+  runOnUIAsync,
+  runOnUISync,
+  scheduleOnRN,
+  scheduleOnUI,
+} from 'react-native-worklets';
 
 import { GATE_WORKLETS, GATE_WORKLET_COUNT } from './generatedWorklets';
 import { sharedRoot } from './sharedGraph';
@@ -855,6 +869,198 @@ export function UiStallImmunityGate({ ctx, onDone }: GateProps) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// 11. device/phantom-chart-contracts
+//
+// End-to-end regression gate for real-world Skia + Reanimated chart contracts:
+//   1. useFrameCallback(cb, false) -> loop idles -> callback identity changes
+//      -> setActive(true) runs the UPDATED closure on UI.
+//   2. startMapper(worklet, [sv]) runs reactively on UI as sv animates.
+//   3. Easing.* factories (Easing.out(Easing.back(1.2)), Easing.out(Easing.cubic))
+//      execute inside UI worklets without Remote Function errors.
+//   4. Nested native HostObjects inside a SharedValue array/object survive RN->UI.
+//   5. Repeated closure-capturing worklet calls stay fast (one-time closure bind).
+// ---------------------------------------------------------------------------
+function PhantomChartContractsGate({ ctx, onDone }: GateProps) {
+  const [windowSec, setWindowSec] = useState(0);
+  const [chartWidth, setChartWidth] = useState(0);
+  const revealProgress = useSharedValue(1);
+  // Exact LineChartCanvas.tsx pattern: omitted deps array capturing chartWidth (0 -> 390 on layout).
+  const revealClip = useDerivedValue(() => ({
+    x: 0,
+    y: 0,
+    width: Math.max(0, Math.min(chartWidth, chartWidth * revealProgress.value)),
+    height: 200,
+  }));
+  const frameHits = useSharedValue(0);
+  const frameSeenWindow = useSharedValue(0);
+  const mapperHits = useSharedValue(0);
+  const mapperLastVal = useSharedValue(0);
+  const animDriver = useSharedValue(0);
+  const c0 = useSharedValue(1);
+  const c1 = useSharedValue(2);
+  const c2 = useSharedValue(3);
+  const c3 = useSharedValue(4);
+  const innerHost = useRef(createSynchronizable(4242)).current;
+  const nestedHostPaths = useSharedValue([{ label: 'line0', handle: innerHost, tip: { x: 10, y: 20 } }]);
+
+  const advance = useCallback(
+    (_frame: FrameInfo) => {
+      'worklet';
+      if (windowSec <= 0) return;
+      frameHits.value += 1;
+      frameSeenWindow.value = windowSec;
+    },
+    [windowSec, frameHits, frameSeenWindow]
+  );
+  const frameCb = useFrameCallback(advance, false);
+
+  useEffect(() => {
+    if (windowSec > 0) {
+      frameCb.setActive(true);
+    }
+    return () => {
+      frameCb.setActive(false);
+    };
+  }, [frameCb, windowSec]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      await ctx.sample('start');
+
+      // 1. Let the autostart=false frame callback loop go idle, then update
+      //    closure identity + call setActive(true) (exact LineChart/RollingWindowClock flow).
+      await sleep(120);
+      setWindowSec(300);
+      setChartWidth(390);
+      await sleep(300);
+      if (cancelled) return;
+
+      // 2. Public startMapper(worklet, [sv]) must execute on UI as sv animates.
+      const mapperId = startMapper(() => {
+        'worklet';
+        if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+          mapperHits.value += 1;
+        }
+        mapperLastVal.value = animDriver.value;
+      }, [animDriver]);
+      animDriver.value = withDelay(
+        20,
+        withTiming(100, { duration: 160, easing: Easing.out(Easing.cubic) })
+      );
+      await sleep(320);
+      stopMapper(mapperId);
+      if (cancelled) return;
+
+      // 3. Easing.* factories called inside UI worklets.
+      const uiEasingResult = runOnUISync(() => {
+        'worklet';
+        const backOut = Easing.out(Easing.back(1.2))(0.5);
+        const cubicOut = Easing.out(Easing.cubic)(0.5);
+        const polyInOut = Easing.inOut(Easing.poly(3))(0.5);
+        return Number.isFinite(backOut) && Number.isFinite(cubicOut) && Number.isFinite(polyInOut)
+          ? 1
+          : 0;
+      });
+
+      // 4. Nested HostObject inside a SharedValue array survives RN -> UI.
+      const nestedHostValue = runOnUISync(() => {
+        'worklet';
+        const entries = nestedHostPaths.value;
+        if (!Array.isArray(entries) || entries.length !== 1) return -1;
+        const entry = entries[0];
+        if (!entry || !entry.handle) return -2;
+        return Number(entry.handle.getBlocking());
+      });
+
+      // 5. Closure-capturing worklet invoked 200x in a tight UI loop (guards one-time bind).
+      const cfg = { a: 1, b: 2, c: 3, d: 4 };
+      const tightWorklet = () => {
+        'worklet';
+        return c0.value + c1.value + c2.value + c3.value + cfg.a + cfg.b + cfg.c + cfg.d;
+      };
+      const tightLoopMs = runOnUISync(() => {
+        'worklet';
+        const t0 =
+          typeof (globalThis as any).performance?.now === 'function'
+            ? (globalThis as any).performance.now()
+            : Date.now();
+        let sum = 0;
+        for (let i = 0; i < 200; i += 1) {
+          sum += tightWorklet();
+        }
+        const t1 =
+          typeof (globalThis as any).performance?.now === 'function'
+            ? (globalThis as any).performance.now()
+            : Date.now();
+        return sum > 0 ? t1 - t0 : 99999;
+      });
+
+      const results = runOnUISync(() => {
+        'worklet';
+        return {
+          frameHits: frameHits.value,
+          frameSeenWindow: frameSeenWindow.value,
+          mapperHits: mapperHits.value,
+          mapperLastVal: mapperLastVal.value,
+          revealClipWidth: revealClip.value.width,
+        };
+      });
+
+      await ctx.sample('end');
+
+      const failures: string[] = [];
+      if (results.frameHits < 5 || results.frameSeenWindow !== 300) {
+        failures.push(`frameCb(hits=${results.frameHits},win=${results.frameSeenWindow})`);
+      }
+      if (results.mapperHits < 3 || results.mapperLastVal < 95) {
+        failures.push(`startMapper(hits=${results.mapperHits},val=${results.mapperLastVal.toFixed(1)})`);
+      }
+      if (uiEasingResult !== 1) {
+        failures.push(`uiEasing=${uiEasingResult}`);
+      }
+      if (nestedHostValue !== 4242) {
+        failures.push(`nestedHost=${nestedHostValue}`);
+      }
+      if (tightLoopMs > 80) {
+        failures.push(`tightLoopMs=${tightLoopMs.toFixed(1)}`);
+      }
+      if (results.revealClipWidth !== 390) {
+        failures.push(`revealClipWidth=${results.revealClipWidth}`);
+      }
+
+      onDone({
+        metrics: {
+          frameHits: results.frameHits,
+          frameSeenWindow: results.frameSeenWindow,
+          mapperHits: results.mapperHits,
+          mapperLastVal: results.mapperLastVal,
+          uiEasingOk: uiEasingResult,
+          nestedHostValue,
+          tightLoopMs,
+          revealClipWidth: results.revealClipWidth,
+        },
+        absolute: {
+          ok: failures.length === 0,
+          reason: failures.length === 0 ? undefined : failures.join('; '),
+        },
+        phases: [{ name: '', from: 'start', to: 'end' }],
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <View style={styles.fill}>
+      <Text>phantom-chart-contracts</Text>
+    </View>
+  );
+}
+
 export const GATES: Array<{ id: string; Component: React.ComponentType<GateProps> }> = [
   { id: 'device/events-during-sync', Component: EventsDuringSyncGate },
   { id: 'device/many-worklets', Component: ManyWorkletsGate },
@@ -866,6 +1072,7 @@ export const GATES: Array<{ id: string; Component: React.ComponentType<GateProps
   { id: 'device/warm-cache-and-roundtrip', Component: WarmCacheAndRoundtripGate },
   { id: 'device/ui-stall-immunity', Component: UiStallImmunityGate },
   { id: 'device/mount-churn-curve', Component: MountChurnCurveGate },
+  { id: 'device/phantom-chart-contracts', Component: PhantomChartContractsGate },
 ];
 
 const styles = StyleSheet.create({
