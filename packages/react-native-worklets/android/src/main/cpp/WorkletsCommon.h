@@ -44,7 +44,7 @@ inline constexpr uint32_t kFirstWorkerRuntimeId = 100;
 inline constexpr uint32_t kMaxSerializableRefs = 524288;
 
 // Remote (cross-runtime) function registrations.
-inline constexpr uint32_t kMaxRemoteFunctions = 8192;
+inline constexpr uint32_t kMaxRemoteFunctions = 65536;
 
 // Compiled worklet functions cached per runtime.
 inline constexpr uint32_t kMaxCachedWorkletsPerRuntime = 1024;

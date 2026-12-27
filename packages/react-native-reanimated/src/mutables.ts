@@ -36,6 +36,27 @@ export function unregisterRnSettleHandler(mapperId: number): void {
   rnSettleByMapperId.delete(mapperId);
 }
 
+let cachedNotifyUiRef: unknown = null;
+
+function getPersistentNotifyUiWrite(): unknown {
+  if (cachedNotifyUiRef !== null) {
+    return cachedNotifyUiRef;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const worklets = require('react-native-worklets') as {
+      createSerializable?: (value: unknown, shouldPersistRemote?: boolean) => unknown;
+    };
+    if (typeof worklets.createSerializable === 'function') {
+      cachedNotifyUiRef = worklets.createSerializable(notifyUiSharedValueWrite, true);
+      return cachedNotifyUiRef;
+    }
+  } catch {
+    // Fall back to direct function in Jest/Node.
+  }
+  return notifyUiSharedValueWrite;
+}
+
 function notifyUiSharedValueWrite(id: number): void {
   const entry = rnMutablesById.get(id);
   if (entry === undefined) {
@@ -612,8 +633,9 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
       enumerable: false,
       configurable: true,
     });
+    const persistentNotify = getPersistentNotifyUiWrite();
     Object.defineProperty(mutable, '__onUiWrite', {
-      value: notifyUiSharedValueWrite,
+      value: persistentNotify,
       enumerable: false,
       configurable: true,
     });
@@ -624,7 +646,13 @@ export function makeMutable<Value>(initial: Value): Mutable<Value> {
         : (mutable as Mutable<unknown>)
     );
     if (!IS_JEST && ensureUiReanimatedEngine() && typeof worklets?.scheduleOnUI === 'function') {
-      worklets.scheduleOnUI(uiRegisterMutable, mutableId, sync, initial, notifyUiSharedValueWrite);
+      worklets.scheduleOnUI(
+        uiRegisterMutable,
+        mutableId,
+        sync,
+        initial,
+        persistentNotify as (id: number) => void
+      );
     }
   }
   mutables.add(mutable);

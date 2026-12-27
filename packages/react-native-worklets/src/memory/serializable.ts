@@ -737,6 +737,9 @@ function cloneFunction(
     fun as (...args: never[]) => unknown,
     fun.name === '' ? undefined : fun.name
   );
+  if (ref === undefined || ref === null || (typeof ref !== 'object' && typeof ref !== 'function')) {
+    return leaf(WorkletsModule.createSerializableUndefined());
+  }
   serializableMappingEntries.set(ref, remoteFunctionBearingFlag);
   if (shouldPersistRemote) {
     serializableMappingEntries.set(fun as object, ref);
