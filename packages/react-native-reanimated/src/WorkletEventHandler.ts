@@ -50,6 +50,7 @@ function uiRegisterEventHandler(
       { viewTag: number; eventNames: string[]; worklet: (event: Record<string, unknown>) => void }
     >;
     __reanimatedDispatchEvent?: (viewTag: number, eventName: string, payloadJson: string) => void;
+    __reanimatedUi?: { runInBatch?: (fn: () => void) => void };
   };
   if (g.__reanimatedEventHandlers === undefined) {
     g.__reanimatedEventHandlers = {};
@@ -81,43 +82,20 @@ function uiRegisterEventHandler(
           ? 'on' + rawEventName.slice(3)
           : rawEventName;
       payload.eventName = normalizedName;
-      const keys = Object.keys(map);
-      let matchedTag = false;
-      for (let i = 0; i < keys.length; i += 1) {
-        const entry = map[Number(keys[i])];
-        if (entry === undefined || entry.viewTag !== targetTag) {
-          continue;
-        }
-        if (
-          entry.eventNames.length === 0 ||
-          entry.eventNames.indexOf(normalizedName) !== -1 ||
-          entry.eventNames.indexOf(rawEventName) !== -1
-        ) {
-          matchedTag = true;
-          try {
-            entry.worklet(payload);
-          } catch (err) {
-            console.log('[reanimated-ui-event-err]', String(err));
-          }
-        }
-      }
-      // RNGH gesture events carry `handlerTag` and filter inside the gesture callback;
-      // fall back to matching eventName if the native event's viewTag differs from Wrap's tag.
-      if (
-        !matchedTag &&
-        (normalizedName === 'onGestureHandlerEvent' ||
-          normalizedName === 'onGestureHandlerStateChange' ||
-          normalizedName === 'onGestureHandlerTouchEvent')
-      ) {
+      const runDispatch = (): void => {
+        const keys = Object.keys(map);
+        let matchedTag = false;
         for (let i = 0; i < keys.length; i += 1) {
           const entry = map[Number(keys[i])];
-          if (entry === undefined) {
+          if (entry === undefined || entry.viewTag !== targetTag) {
             continue;
           }
           if (
+            entry.eventNames.length === 0 ||
             entry.eventNames.indexOf(normalizedName) !== -1 ||
             entry.eventNames.indexOf(rawEventName) !== -1
           ) {
+            matchedTag = true;
             try {
               entry.worklet(payload);
             } catch (err) {
@@ -125,6 +103,36 @@ function uiRegisterEventHandler(
             }
           }
         }
+        // RNGH gesture events carry `handlerTag` and filter inside the gesture callback;
+        // fall back to matching eventName if the native event's viewTag differs from Wrap's tag.
+        if (
+          !matchedTag &&
+          (normalizedName === 'onGestureHandlerEvent' ||
+            normalizedName === 'onGestureHandlerStateChange' ||
+            normalizedName === 'onGestureHandlerTouchEvent')
+        ) {
+          for (let i = 0; i < keys.length; i += 1) {
+            const entry = map[Number(keys[i])];
+            if (entry === undefined) {
+              continue;
+            }
+            if (
+              entry.eventNames.indexOf(normalizedName) !== -1 ||
+              entry.eventNames.indexOf(rawEventName) !== -1
+            ) {
+              try {
+                entry.worklet(payload);
+              } catch (err) {
+                console.log('[reanimated-ui-event-err]', String(err));
+              }
+            }
+          }
+        }
+      };
+      if (g.__reanimatedUi !== undefined && typeof g.__reanimatedUi.runInBatch === 'function') {
+        g.__reanimatedUi.runInBatch(runDispatch);
+      } else {
+        runDispatch();
       }
     };
   }

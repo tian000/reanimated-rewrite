@@ -787,6 +787,11 @@ jsi::Value dispatchState(const EnginePtr& engine, RuntimeContext& context, const
           return jsi::Value::undefined();
         }
       }
+      if (std::optional<reanimated_core::Frame> plainFrame = context.bridge.encode(runtime, next);
+          plainFrame.has_value()) {
+        slot->write(std::make_shared<const reanimated_core::Frame>(std::move(*plainFrame)));
+        return jsi::Value::undefined();
+      }
       const std::shared_ptr<NativeSerializable> encoded = engine->encodeEphemeralValue(context, next);
       if (encoded != nullptr && encoded->payload() != nullptr) {
         slot->write(encoded->payload(), encoded);

@@ -1,5 +1,6 @@
 package com.swmansion.reanimated;
 
+import android.view.Choreographer;
 import androidx.annotation.Nullable;
 import com.facebook.react.bridge.ReadableArray;
 import com.facebook.react.bridge.ReadableMap;
@@ -11,17 +12,44 @@ import com.facebook.react.uimanager.events.Event;
 import com.facebook.react.uimanager.events.RCTModernEventEmitter;
 import com.facebook.react.uimanager.events.TouchEvent;
 import com.reanimatedrewrite.reanimated.ReanimatedUiOperations;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Compatibility bridge for downstream native Android consumers (e.g. gesture-handler). */
 public class NodesManager {
+  private static final class PendingEvent {
+    final int targetTag;
+    final String eventName;
+    final String payloadJson;
+
+    PendingEvent(int targetTag, String eventName, String payloadJson) {
+      this.targetTag = targetTag;
+      this.eventName = eventName;
+      this.payloadJson = payloadJson;
+    }
+  }
+
+  private final Map<String, PendingEvent> coalescedEvents = new LinkedHashMap<>();
+  private boolean frameCallbackScheduled = false;
+
+  private final Choreographer.FrameCallback drainCallback =
+      frameTimeNanos -> {
+        frameCallbackScheduled = false;
+        drainCoalescedEvents();
+      };
+
   @SuppressWarnings("deprecation")
   public void onEventDispatch(Event<?> event) {
     if (event == null) {
       return;
     }
+    final boolean canCoalesce = event.canCoalesce();
+    final short coalescingKey = event.getCoalescingKey();
     try {
       event.dispatchModern(
           new RCTModernEventEmitter() {
@@ -34,7 +62,12 @@ public class NodesManager {
                 int customCoalesceKey,
                 @Nullable WritableMap eventData,
                 int category) {
-              dispatchPayload(targetTag, eventName, eventData);
+              handleEvent(
+                  targetTag,
+                  eventName,
+                  eventData,
+                  canCoalesce && canCoalesceEvent,
+                  coalescingKey);
             }
 
             @Override
@@ -43,12 +76,12 @@ public class NodesManager {
                 int targetTag,
                 String eventName,
                 @Nullable WritableMap eventData) {
-              dispatchPayload(targetTag, eventName, eventData);
+              handleEvent(targetTag, eventName, eventData, canCoalesce, coalescingKey);
             }
 
             public void receiveEvent(
                 int targetTag, String eventName, @Nullable WritableMap eventData) {
-              dispatchPayload(targetTag, eventName, eventData);
+              handleEvent(targetTag, eventName, eventData, canCoalesce, coalescingKey);
             }
 
             public void receiveTouches(TouchEvent touchEvent) {
@@ -65,8 +98,12 @@ public class NodesManager {
     }
   }
 
-  private static void dispatchPayload(
-      int targetTag, String eventName, @Nullable WritableMap eventData) {
+  private void handleEvent(
+      int targetTag,
+      String eventName,
+      @Nullable WritableMap eventData,
+      boolean canCoalesce,
+      short coalescingKey) {
     String payloadJson = "{}";
     if (eventData != null) {
       try {
@@ -75,7 +112,31 @@ public class NodesManager {
         payloadJson = "{}";
       }
     }
-    ReanimatedUiOperations.nativeDispatchEvent(targetTag, eventName, payloadJson);
+    if (!canCoalesce) {
+      // Preserve ordering: flush any queued continuous move events before a state change.
+      drainCoalescedEvents();
+      ReanimatedUiOperations.nativeDispatchEvent(targetTag, eventName, payloadJson);
+      return;
+    }
+    String key = targetTag + ":" + eventName + ":" + coalescingKey;
+    coalescedEvents.put(key, new PendingEvent(targetTag, eventName, payloadJson));
+    if (!frameCallbackScheduled) {
+      frameCallbackScheduled = true;
+      Choreographer.getInstance().postFrameCallback(drainCallback);
+    }
+  }
+
+  private void drainCoalescedEvents() {
+    if (coalescedEvents.isEmpty()) {
+      return;
+    }
+    List<PendingEvent> batch = new ArrayList<>(coalescedEvents.values());
+    coalescedEvents.clear();
+    for (int i = 0; i < batch.size(); i += 1) {
+      PendingEvent item = batch.get(i);
+      ReanimatedUiOperations.nativeDispatchEvent(
+          item.targetTag, item.eventName, item.payloadJson);
+    }
   }
 
   private static JSONObject mapToJson(ReadableMap map) throws JSONException {

@@ -598,6 +598,13 @@ public final class ReanimatedUiOperations {
       } else if (value instanceof Boolean) {
         map.putBoolean(key, (Boolean) value);
       } else if (value instanceof String) {
+        if ("transform".equals(key)) {
+          WritableArray parsedTransform = parseCssTransform((String) value);
+          if (parsedTransform != null) {
+            map.putArray(key, parsedTransform);
+          }
+          continue;
+        }
         if (isColorProp(key)) {
           Integer argb = parseCssColor((String) value);
           if (argb != null) {
@@ -617,5 +624,88 @@ public final class ReanimatedUiOperations {
       }
     }
     return map;
+  }
+
+  /** Converts a CSS transform string (e.g. "translateY(-12px) scale(1.1)") into a RN WritableArray. */
+  @Nullable
+  private static WritableArray parseCssTransform(String raw) {
+    if (raw == null) {
+      return null;
+    }
+    String trimmed = raw.trim();
+    if (trimmed.isEmpty() || "none".equalsIgnoreCase(trimmed)) {
+      return Arguments.createArray();
+    }
+    WritableArray out = Arguments.createArray();
+    int len = trimmed.length();
+    int idx = 0;
+    while (idx < len) {
+      while (idx < len && Character.isWhitespace(trimmed.charAt(idx))) {
+        idx += 1;
+      }
+      int open = trimmed.indexOf('(', idx);
+      if (open < 0) {
+        break;
+      }
+      int close = trimmed.indexOf(')', open + 1);
+      if (close < 0) {
+        break;
+      }
+      String fn = trimmed.substring(idx, open).trim();
+      String argStr = trimmed.substring(open + 1, close).trim();
+      idx = close + 1;
+      if (fn.isEmpty() || argStr.isEmpty()) {
+        continue;
+      }
+      if ("translate".equals(fn)) {
+        String[] parts = argStr.split(",");
+        if (parts.length >= 1) {
+          Double x = parsePxOrNumber(parts[0]);
+          if (x != null) {
+            WritableMap entry = Arguments.createMap();
+            entry.putDouble("translateX", x);
+            out.pushMap(entry);
+          }
+        }
+        if (parts.length >= 2) {
+          Double y = parsePxOrNumber(parts[1]);
+          if (y != null) {
+            WritableMap entry = Arguments.createMap();
+            entry.putDouble("translateY", y);
+            out.pushMap(entry);
+          }
+        }
+      } else if ("rotate".equals(fn)
+          || "rotateX".equals(fn)
+          || "rotateY".equals(fn)
+          || "rotateZ".equals(fn)
+          || "skewX".equals(fn)
+          || "skewY".equals(fn)) {
+        WritableMap entry = Arguments.createMap();
+        entry.putString(fn, argStr);
+        out.pushMap(entry);
+      } else {
+        Double num = parsePxOrNumber(argStr);
+        if (num != null) {
+          WritableMap entry = Arguments.createMap();
+          entry.putDouble(fn, num);
+          out.pushMap(entry);
+        }
+      }
+    }
+    return out;
+  }
+
+  @Nullable
+  private static Double parsePxOrNumber(String raw) {
+    String s = raw.trim();
+    if (s.endsWith("px")) {
+      s = s.substring(0, s.length() - 2).trim();
+    }
+    try {
+      return Double.parseDouble(s);
+    } catch (NumberFormatException ignored) {
+      return null;
+    }
   }
 }

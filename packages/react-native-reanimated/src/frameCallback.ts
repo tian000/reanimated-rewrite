@@ -126,6 +126,7 @@ export function registerFrameCallback(callback: (frameInfo: FrameInfo) => void):
               >;
               __reanimatedUiFrameLoopRunning?: boolean;
               __reanimatedUiFrameStep?: (ts: number) => void;
+              __reanimatedUi?: { runInBatch?: (fn: () => void) => void };
               requestAnimationFrame?: (fn: (ts: number) => void) => number;
             };
             const map = uiGlobal.__reanimatedUiFrameCallbacks;
@@ -135,27 +136,37 @@ export function registerFrameCallback(callback: (frameInfo: FrameInfo) => void):
             }
             const keys = Object.keys(map);
             let anyActive = false;
-            for (let i = 0; i < keys.length; i += 1) {
-              const item = map[Number(keys[i])];
-              if (item === undefined || !item.active) {
-                continue;
+            const runAll = (): void => {
+              for (let i = 0; i < keys.length; i += 1) {
+                const item = map[Number(keys[i])];
+                if (item === undefined || !item.active) {
+                  continue;
+                }
+                anyActive = true;
+                if (item.startTime === null) {
+                  item.startTime = ts;
+                }
+                const info: FrameInfo = {
+                  timestamp: ts,
+                  timeSincePreviousFrame:
+                    item.lastTime === null ? null : Math.max(0, ts - item.lastTime),
+                  timeSinceFirstFrame: Math.max(0, ts - item.startTime),
+                };
+                item.lastTime = ts;
+                try {
+                  item.cb(info);
+                } catch (err) {
+                  console.log('[reanimated-ui-framecb-err]', String(err));
+                }
               }
-              anyActive = true;
-              if (item.startTime === null) {
-                item.startTime = ts;
-              }
-              const info: FrameInfo = {
-                timestamp: ts,
-                timeSincePreviousFrame:
-                  item.lastTime === null ? null : Math.max(0, ts - item.lastTime),
-                timeSinceFirstFrame: Math.max(0, ts - item.startTime),
-              };
-              item.lastTime = ts;
-              try {
-                item.cb(info);
-              } catch (err) {
-                console.log('[reanimated-ui-framecb-err]', String(err));
-              }
+            };
+            if (
+              uiGlobal.__reanimatedUi !== undefined &&
+              typeof uiGlobal.__reanimatedUi.runInBatch === 'function'
+            ) {
+              uiGlobal.__reanimatedUi.runInBatch(runAll);
+            } else {
+              runAll();
             }
             if (
               anyActive &&

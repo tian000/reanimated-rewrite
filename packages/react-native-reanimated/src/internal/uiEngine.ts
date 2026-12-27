@@ -100,6 +100,7 @@ export interface UiRuntimeApi {
   ) => number;
   updateMapperTags: (mapperId: number, viewTags: number[]) => void;
   stopMapper: (mapperId: number) => void;
+  runInBatch: (fn: () => void) => void;
   withTiming: (toValue: unknown, config?: Record<string, unknown>, cb?: unknown) => unknown;
   withSpring: (toValue: unknown, config?: Record<string, unknown>, cb?: unknown) => unknown;
   withDecay: (config?: Record<string, unknown>, cb?: unknown) => unknown;
@@ -1350,37 +1351,43 @@ export function installUiReanimatedEngine(): boolean {
 
   let tickHasSettlingStep = false;
   let isFlushingMappers = false;
+  let batchDepth = 0;
+  let dirtyIds: number[] = [];
 
-  const hasDirtyUiMappers = (): boolean => {
-    const mpKeys = Object.keys(mappers);
-    for (let i = 0; i < mpKeys.length; i += 1) {
-      const mp = mappers[Number(mpKeys[i])]!;
-      if (!mp.disposed && mp.dirty) return true;
+  const enqueueDirtyMapper = (mp: UiMapperEntry): void => {
+    if (!mp.dirty) {
+      mp.dirty = true;
+      dirtyIds.push(mp.id);
     }
-    return false;
   };
 
+  const hasDirtyUiMappers = (): boolean => dirtyIds.length > 0;
+
   const flushDirtyMappers = (nowMs: number): void => {
-    if (isFlushingMappers) return;
+    if (isFlushingMappers || dirtyIds.length === 0) return;
     isFlushingMappers = true;
     flushPending = false;
     const ranThisFlush: Record<number, true> = {};
     try {
       const proxy = g.__reanimatedModuleProxy;
-      for (let pass = 0; pass < 16 && hasDirtyUiMappers(); pass += 1) {
+      for (let pass = 0; pass < 16 && dirtyIds.length > 0; pass += 1) {
+        const batch = dirtyIds;
+        dirtyIds = [];
         let anyEligible = false;
-        const mpKeys = Object.keys(mappers);
-        for (let i = 0; i < mpKeys.length; i += 1) {
-          const mp = mappers[Number(mpKeys[i])]!;
-          if (!mp.disposed && mp.dirty) {
-            if (ranThisFlush[mp.id]) {
-              mp.dirty = false;
-            } else {
-              ranThisFlush[mp.id] = true;
-              anyEligible = true;
-              if (proxy !== undefined && mp.coreId > 0) {
-                proxy.markUiMapperDirty?.(mp.coreId);
-              }
+        const eligible: UiMapperEntry[] = [];
+        for (let i = 0; i < batch.length; i += 1) {
+          const mp = mappers[batch[i]!];
+          if (mp === undefined || mp.disposed || !mp.dirty) {
+            continue;
+          }
+          if (ranThisFlush[mp.id]) {
+            mp.dirty = false;
+          } else {
+            ranThisFlush[mp.id] = true;
+            anyEligible = true;
+            eligible.push(mp);
+            if (proxy !== undefined && mp.coreId > 0) {
+              proxy.markUiMapperDirty?.(mp.coreId);
             }
           }
         }
@@ -1388,8 +1395,8 @@ export function installUiReanimatedEngine(): boolean {
         if (proxy !== undefined && typeof proxy.runUiFrameTick === 'function') {
           proxy.runUiFrameTick(nowMs, dispatchCoreMapper);
         } else {
-          for (let i = 0; i < mpKeys.length; i += 1) {
-            const mp = mappers[Number(mpKeys[i])]!;
+          for (let i = 0; i < eligible.length; i += 1) {
+            const mp = eligible[i]!;
             if (!mp.disposed && mp.dirty) {
               runSingleMapper(mp);
             }
@@ -1410,14 +1417,14 @@ export function installUiReanimatedEngine(): boolean {
     for (let i = 0; i < depKeys.length; i += 1) {
       const mp = mappers[Number(depKeys[i])];
       if (mp !== undefined && !mp.disposed && mp.id !== activeMapperId) {
-        mp.dirty = true;
+        enqueueDirtyMapper(mp);
         anyDirty = true;
         if (proxy !== undefined && typeof proxy.markUiMapperDirty === 'function' && mp.coreId > 0) {
           proxy.markUiMapperDirty(mp.coreId);
         }
       }
     }
-    if (anyDirty && activeTickTs === null && !isFlushingMappers) {
+    if (anyDirty && activeTickTs === null && batchDepth === 0 && !isFlushingMappers) {
       flushDirtyMappers(api.lastFrameTs);
     }
   };
@@ -1785,6 +1792,17 @@ export function installUiReanimatedEngine(): boolean {
         }
       }
       delete mappers[mapperId];
+    },
+    runInBatch(fn) {
+      batchDepth += 1;
+      try {
+        fn();
+      } finally {
+        batchDepth -= 1;
+        if (batchDepth === 0 && activeTickTs === null && !isFlushingMappers && dirtyIds.length > 0) {
+          flushDirtyMappers(api.lastFrameTs);
+        }
+      }
     },
     withTiming: (toValue, config, cb) => makeTiming(toValue, config, cb),
     withSpring: (toValue, config, cb) => makeSpring(toValue, config, cb),

@@ -1648,10 +1648,14 @@ export function useEvent<Event extends object, Context extends Record<string, un
     stateRef.current = { eventHandler, processed };
   }
   const state = stateRef.current;
+  const prevNamesKeyRef = React.useRef<string>(namesKey);
   React.useEffect(() => {
-    state.eventHandler.updateEventHandler(handler as (event: Event) => void, [...eventNames]);
+    if (rebuild || prevNamesKeyRef.current !== namesKey) {
+      prevNamesKeyRef.current = namesKey;
+      state.eventHandler.updateEventHandler(handler as (event: Event) => void, [...eventNames]);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, handler, namesKey, rebuild]);
+  }, [state, namesKey, rebuild]);
   return state.processed;
 }
 
