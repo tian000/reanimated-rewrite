@@ -9,7 +9,8 @@
  * The driver measures memory and per-thread CPU from outside the process at each sample.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { NativeModules, Platform, StyleSheet, Text, View } from 'react-native';
+import { NativeModules, Platform, StyleSheet, Text } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { GATES, type GateContext, type GateResult } from './gates';
 
@@ -28,6 +29,8 @@ export default function GatesApp() {
   const [status, setStatus] = useState('connecting…');
   const [running, setRunning] = useState<Running | null>(null);
   const pendingSamples = useRef(new Map<string, () => void>());
+  const pendingSwipes = useRef(new Map<number, () => void>());
+  const nextSwipeId = useRef(1);
 
   useEffect(() => {
     const ws = new WebSocket(serverUrl());
@@ -42,6 +45,12 @@ export default function GatesApp() {
         new Promise<void>((resolve) => {
           pendingSamples.current.set(label, resolve);
           send({ type: 'sample', label });
+        }),
+      swipe: (x1, y1, x2, y2, durationMs) =>
+        new Promise<void>((resolve) => {
+          const id = nextSwipeId.current++;
+          pendingSwipes.current.set(id, resolve);
+          send({ type: 'swipe', id, x1, y1, x2, y2, durationMs });
         }),
     };
 
@@ -62,6 +71,12 @@ export default function GatesApp() {
       if (msg.type === 'sampled') {
         const resolve = pendingSamples.current.get(msg.label);
         pendingSamples.current.delete(msg.label);
+        resolve?.();
+        return;
+      }
+      if (msg.type === 'swiped') {
+        const resolve = pendingSwipes.current.get(msg.id);
+        pendingSwipes.current.delete(msg.id);
         resolve?.();
         return;
       }
@@ -93,11 +108,11 @@ export default function GatesApp() {
   }, []);
 
   return (
-    <View style={styles.root}>
+    <GestureHandlerRootView style={styles.root}>
       <Text style={styles.title}>worklets-rewrite-bench gates</Text>
       <Text>{status}</Text>
       {running ? <running.Component key={running.key} ctx={running.ctx} onDone={running.onDone} /> : null}
-    </View>
+    </GestureHandlerRootView>
   );
 }
 

@@ -92,12 +92,18 @@ function appPid() {
 function crashLog() {
   if (platform !== 'android') return '';
   try {
-    const text = adb('logcat', '-b', 'crash', '-d');
-    return text
+    const crash = adb('logcat', '-b', 'crash', '-d');
+    const crashLines = crash
       .split('\n')
-      .filter((l) => /Fatal signal|FATAL EXCEPTION|>>> com\.benchapp|#0\d /.test(l))
-      .slice(0, 20)
-      .join('\n');
+      .filter((l) => /Fatal signal|FATAL EXCEPTION|>>> com\.benchapp|#0\d /.test(l));
+    if (crashLines.length > 0) return crashLines.slice(0, 20).join('\n');
+    const main = adb('logcat', '-d');
+    const errLines = main
+      .split('\n')
+      .filter((l) =>
+        /ViewManager.*ClassCastException|WeakMap key must be an Object|reanimated-ui-event-err|reanimated-ui-mapper-err/.test(l)
+      );
+    return errLines.slice(0, 10).join('\n');
   } catch {
     return '';
   }
@@ -202,6 +208,7 @@ const ALL_GATES = [
   'device/large-data-tick-churn',
   'device/warm-cache-and-roundtrip',
   'device/phantom-chart-contracts',
+  'device/gesture-scrub-contracts',
 ];
 // Diagnostics / extra gates: run when named with --only.
 const DIAG_GATES = ['device/mount-churn-curve', 'device/ui-stall-immunity'];
@@ -284,6 +291,15 @@ wss.on('connection', (socket) => {
     } else if (msg.type === 'sample') {
       if (current) current.samples[msg.label] = takeSample();
       socket.send(JSON.stringify({ type: 'sampled', label: msg.label }));
+    } else if (msg.type === 'swipe') {
+      if (platform === 'android') {
+        try {
+          sh(`input swipe ${Math.round(msg.x1)} ${Math.round(msg.y1)} ${Math.round(msg.x2)} ${Math.round(msg.y2)} ${Math.round(msg.durationMs)}`);
+        } catch {
+          // Best-effort touch injection on Android.
+        }
+      }
+      socket.send(JSON.stringify({ type: 'swiped', id: msg.id }));
     } else if (msg.type === 'gate') {
       const metrics = { ...msg.metrics };
       for (const ph of msg.phases ?? []) Object.assign(metrics, phaseMetrics(ph.name, current?.samples[ph.from], current?.samples[ph.to]));

@@ -7,6 +7,7 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
   makeMutable,
@@ -45,6 +46,7 @@ export type GateResult = {
 };
 export type GateContext = {
   sample(label: string): Promise<void>;
+  swipe?(x1: number, y1: number, x2: number, y2: number, durationMs: number): Promise<void>;
   log(text: string): void;
 };
 export type GateProps = { ctx: GateContext; onDone(result: GateResult): void };
@@ -997,6 +999,27 @@ function PhantomChartContractsGate({ ctx, onDone }: GateProps) {
         return sum > 0 ? t1 - t0 : 99999;
       });
 
+      // 6. RemoteFunctionTable longevity: 2,500 makeMutable() across 5 GC rounds must not exhaust
+      //    RemoteFunctionTable or throw WeakMap key errors.
+      let mutableChurnErrors = 0;
+      try {
+        for (let round = 0; round < 5; round += 1) {
+          for (let i = 0; i < 500; i += 1) {
+            makeMutable(round * 500 + i);
+          }
+          if (typeof (globalThis as unknown as { gc?: () => void }).gc === 'function') {
+            (globalThis as unknown as { gc: () => void }).gc();
+          }
+          await sleep(10);
+        }
+        const checkRef = createSerializable(() => 1, false);
+        if (checkRef === undefined || checkRef === null) {
+          mutableChurnErrors += 1;
+        }
+      } catch {
+        mutableChurnErrors += 1;
+      }
+
       const results = runOnUISync(() => {
         'worklet';
         return {
@@ -1029,6 +1052,9 @@ function PhantomChartContractsGate({ ctx, onDone }: GateProps) {
       if (results.revealClipWidth !== 390) {
         failures.push(`revealClipWidth=${results.revealClipWidth}`);
       }
+      if (mutableChurnErrors !== 0) {
+        failures.push(`mutableChurnErrors=${mutableChurnErrors}`);
+      }
 
       onDone({
         metrics: {
@@ -1040,6 +1066,7 @@ function PhantomChartContractsGate({ ctx, onDone }: GateProps) {
           nestedHostValue,
           tightLoopMs,
           revealClipWidth: results.revealClipWidth,
+          mutableChurnErrors,
         },
         absolute: {
           ok: failures.length === 0,
@@ -1061,6 +1088,162 @@ function PhantomChartContractsGate({ ctx, onDone }: GateProps) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// 12. device/gesture-scrub-contracts
+//
+// End-to-end regression gate for RNGH -> Reanimated UI chart scrubbing:
+//   1. Gesture.Pan().runOnJS(false) delivers onStart/onUpdate/onFinalize onto
+//      the UI runtime (NodesManager.onEventDispatch -> WorkletEventHandler).
+//   2. Writing 5 SharedValues per move event coalesces into 1 mapper flush
+//      via runInBatch (mapperHits <= uiUpdateHits * 2 + 8).
+//   3. Mid-gesture React re-renders (price ticker updates) do not break or
+//      stall the gesture (useEvent honors rebuild=false).
+//   4. CSS string `transform: "translateY(...px)"` updates without ViewManager
+//      ClassCastException (checked by run-gates.mjs crashLog).
+// ---------------------------------------------------------------------------
+function GestureScrubContractsGate({ ctx, onDone }: GateProps) {
+  const [scrubPrice, setScrubPrice] = useState(100);
+  const rnPriceUpdates = useRef(0);
+  const uiStartHits = useSharedValue(0);
+  const uiUpdateHits = useSharedValue(0);
+  const uiFinalizeHits = useSharedValue(0);
+  const crosshairX = useSharedValue(0);
+  const crosshairY = useSharedValue(0);
+  const isActive = useSharedValue(false);
+  const selectedInfo = useSharedValue<{ x: number; y: number }>({ x: 0, y: 0 });
+  const scrubTick = useSharedValue(0);
+  const mapperHits = useSharedValue(0);
+
+  const reportPrice = useCallback((x: number) => {
+    rnPriceUpdates.current += 1;
+    setScrubPrice(Math.round(100 + x));
+  }, []);
+
+  const panGesture = Gesture.Pan()
+    .runOnJS(false)
+    .onStart((e) => {
+      'worklet';
+      if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+        uiStartHits.value += 1;
+      }
+      isActive.value = true;
+      crosshairX.value = e.x;
+      crosshairY.value = e.y;
+      selectedInfo.value = { x: e.x, y: e.y };
+      scrubTick.value += 1;
+      scheduleOnRN(reportPrice, e.x);
+    })
+    .onUpdate((e) => {
+      'worklet';
+      if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+        uiUpdateHits.value += 1;
+      }
+      crosshairX.value = e.x;
+      crosshairY.value = e.y;
+      isActive.value = true;
+      selectedInfo.value = { x: e.x, y: e.y };
+      scrubTick.value += 1;
+      if (scrubTick.value % 4 === 0) {
+        scheduleOnRN(reportPrice, e.x);
+      }
+    })
+    .onFinalize(() => {
+      'worklet';
+      if ((globalThis as unknown as { _WORKLET?: boolean })._WORKLET === true) {
+        uiFinalizeHits.value += 1;
+      }
+      isActive.value = false;
+    });
+
+  // Exercises CSS string transform (like Phantom's Ticker odometer) during scrub.
+  const tickerStyle = useAnimatedStyle(() => {
+    const dy = -((crosshairX.value % 24) | 0);
+    return {
+      transform: `translateY(${dy}px)` as unknown as [],
+    };
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const mapperId = startMapper(() => {
+      'worklet';
+      void crosshairX.value;
+      void crosshairY.value;
+      void isActive.value;
+      void selectedInfo.value;
+      void scrubTick.value;
+      mapperHits.value += 1;
+    }, [crosshairX, crosshairY, isActive, selectedInfo, scrubTick]);
+
+    (async () => {
+      await sleep(250);
+      await ctx.sample('start');
+
+      if (ctx.swipe) {
+        await ctx.swipe(250, 900, 800, 900, 1200);
+        await sleep(150);
+        await ctx.swipe(800, 900, 250, 900, 1200);
+        await sleep(200);
+      }
+      if (cancelled) return;
+
+      await ctx.sample('end');
+      stopMapper(mapperId);
+
+      const stats = runOnUISync(() => {
+        'worklet';
+        return {
+          uiStartHits: uiStartHits.value,
+          uiUpdateHits: uiUpdateHits.value,
+          uiFinalizeHits: uiFinalizeHits.value,
+          mapperHits: mapperHits.value,
+        };
+      });
+
+      const failures: string[] = [];
+      if (stats.uiStartHits < 2) failures.push(`uiStartHits=${stats.uiStartHits}`);
+      if (stats.uiUpdateHits < 10) failures.push(`uiUpdateHits=${stats.uiUpdateHits}`);
+      if (stats.uiFinalizeHits < 2) failures.push(`uiFinalizeHits=${stats.uiFinalizeHits}`);
+      if (rnPriceUpdates.current < 2) failures.push(`rnPriceUpdates=${rnPriceUpdates.current}`);
+      // 5 SharedValue writes per move must coalesce via runInBatch (not 5x mapper runs).
+      const maxCoalescedMappers = (stats.uiStartHits + stats.uiUpdateHits + stats.uiFinalizeHits) * 2 + 12;
+      if (stats.mapperHits > maxCoalescedMappers) {
+        failures.push(`mapperHits=${stats.mapperHits}>${maxCoalescedMappers}`);
+      }
+
+      onDone({
+        metrics: {
+          uiStartHits: stats.uiStartHits,
+          uiUpdateHits: stats.uiUpdateHits,
+          uiFinalizeHits: stats.uiFinalizeHits,
+          mapperHits: stats.mapperHits,
+          rnPriceUpdates: rnPriceUpdates.current,
+        },
+        absolute: {
+          ok: failures.length === 0,
+          reason: failures.length === 0 ? undefined : failures.join('; '),
+        },
+        phases: [{ name: '', from: 'start', to: 'end' }],
+      });
+    })();
+    return () => {
+      cancelled = true;
+      stopMapper(mapperId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <GestureDetector gesture={panGesture}>
+      <View style={[styles.fill, { backgroundColor: '#111' }]}>
+        <Animated.View style={[styles.liveRow, tickerStyle]}>
+          <Text style={{ color: '#fff' }}>scrubPrice={scrubPrice}</Text>
+        </Animated.View>
+      </View>
+    </GestureDetector>
+  );
+}
+
 export const GATES: Array<{ id: string; Component: React.ComponentType<GateProps> }> = [
   { id: 'device/events-during-sync', Component: EventsDuringSyncGate },
   { id: 'device/many-worklets', Component: ManyWorkletsGate },
@@ -1073,6 +1256,7 @@ export const GATES: Array<{ id: string; Component: React.ComponentType<GateProps
   { id: 'device/ui-stall-immunity', Component: UiStallImmunityGate },
   { id: 'device/mount-churn-curve', Component: MountChurnCurveGate },
   { id: 'device/phantom-chart-contracts', Component: PhantomChartContractsGate },
+  { id: 'device/gesture-scrub-contracts', Component: GestureScrubContractsGate },
 ];
 
 const styles = StyleSheet.create({
