@@ -359,7 +359,11 @@ interface EventHandlerLike {
 }
 
 function extractEventHandler(value: unknown): EventHandlerLike | null {
-  if (value === null || value === undefined || typeof value !== 'object') {
+  if (
+    value === null ||
+    value === undefined ||
+    (typeof value !== 'object' && typeof value !== 'function')
+  ) {
     return null;
   }
   const obj = value as {
@@ -762,6 +766,14 @@ export function createAnimatedComponent(Component: unknown, options?: Options<An
       const rawTag = viewTagOf(hostRef.current) ?? findNodeHandle(hostRef.current as never);
       const mountedTag = typeof rawTag === 'number' && Number.isFinite(rawTag) ? rawTag : null;
       const unsubscribes: (() => void)[] = [];
+      const eventTag = mountedTag !== null && mountedTag >= 0 ? mountedTag : 0;
+      for (const [propKey, propVal] of Object.entries(props)) {
+        const eventHandler = extractEventHandler(propVal);
+        if (eventHandler !== null) {
+          eventHandler.registerForEvents(eventTag, propKey);
+          unsubscribes.push(() => eventHandler.unregisterFromEvents(eventTag));
+        }
+      }
       for (const value of collectAnimatedValues(props)) {
         if (mountedTag !== null && isAnimatedStyleHandle(value)) {
           const descriptor = { tag: mountedTag, shadowNodeWrapper: { tag: mountedTag } as never };

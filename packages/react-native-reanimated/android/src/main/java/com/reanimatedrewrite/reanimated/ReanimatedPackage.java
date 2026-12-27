@@ -17,6 +17,9 @@ public class ReanimatedPackage extends BaseReactPackage {
         if (ReanimatedModule.NAME.equals(name)) {
             return new ReanimatedModule(reactContext);
         }
+        if (com.swmansion.reanimated.ReanimatedModule.NAME.equals(name)) {
+            return new com.swmansion.reanimated.ReanimatedModule(reactContext);
+        }
         return null;
     }
 
@@ -30,6 +33,17 @@ public class ReanimatedPackage extends BaseReactPackage {
                 new ReactModuleInfo(
                     ReanimatedModule.NAME,
                     ReanimatedModule.class.getName(),
+                    false,
+                    false,
+                    false,
+                    true
+                )
+            );
+            info.put(
+                com.swmansion.reanimated.ReanimatedModule.NAME,
+                new ReactModuleInfo(
+                    com.swmansion.reanimated.ReanimatedModule.NAME,
+                    com.swmansion.reanimated.ReanimatedModule.class.getName(),
                     false,
                     false,
                     false,

@@ -371,6 +371,79 @@ Java_com_reanimatedrewrite_reanimated_ReanimatedUiOperations_nativeDispatchScrol
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_reanimatedrewrite_reanimated_ReanimatedUiOperations_nativeDispatchEvent(
+    JNIEnv* env, jclass, jint viewTag, jstring jEventName, jstring jPayloadJson) {
+  if (env == nullptr || jEventName == nullptr) {
+    return;
+  }
+  const char* nameChars = env->GetStringUTFChars(jEventName, nullptr);
+  std::string eventName = nameChars != nullptr ? std::string(nameChars) : std::string();
+  if (nameChars != nullptr) {
+    env->ReleaseStringUTFChars(jEventName, nameChars);
+  }
+  std::string payloadJson = "{}";
+  if (jPayloadJson != nullptr) {
+    const char* jsonChars = env->GetStringUTFChars(jPayloadJson, nullptr);
+    if (jsonChars != nullptr) {
+      payloadJson.assign(jsonChars);
+      env->ReleaseStringUTFChars(jPayloadJson, jsonChars);
+    }
+  }
+  struct EventArgs {
+    jint viewTag;
+    const std::string* eventName;
+    const std::string* payloadJson;
+  };
+  EventArgs payload{viewTag, &eventName, &payloadJson};
+  const auto dispatch = [](void* rawRuntime, void* rawArgs) {
+    auto* runtime = static_cast<facebook::jsi::Runtime*>(rawRuntime);
+    const auto* a = static_cast<const EventArgs*>(rawArgs);
+    if (runtime == nullptr || a == nullptr) {
+      return;
+    }
+    try {
+      const facebook::jsi::Value fn =
+          runtime->global().getProperty(*runtime, "__reanimatedDispatchEvent");
+      if (!fn.isObject() || !fn.getObject(*runtime).isFunction(*runtime)) {
+        return;
+      }
+      const facebook::jsi::Value args[3] = {
+          facebook::jsi::Value(static_cast<double>(a->viewTag)),
+          facebook::jsi::String::createFromUtf8(*runtime, *a->eventName),
+          facebook::jsi::String::createFromUtf8(*runtime, *a->payloadJson),
+      };
+      (void)fn.getObject(*runtime).getFunction(*runtime).call(
+          *runtime, static_cast<const facebook::jsi::Value*>(args), static_cast<size_t>(3));
+    } catch (const facebook::jsi::JSError& err) {
+      rnr::platform::logError("nativeDispatchEvent error: %s", err.getMessage().c_str());
+    } catch (const std::exception& err) {
+      rnr::platform::logError("nativeDispatchEvent error: %s", err.what());
+    }
+  };
+  using WithUiRuntimeFn = void (*)(void (*)(void*, void*), void*);
+  static WithUiRuntimeFn sWithUiRuntime = []() -> WithUiRuntimeFn {
+    void* lib = dlopen("librnworklets.so", RTLD_NOLOAD | RTLD_LAZY);
+    if (lib == nullptr) {
+      lib = dlopen("librnworklets.so", RTLD_LAZY);
+    }
+    if (lib != nullptr) {
+      if (void* sym = dlsym(lib, "rnworklets_with_ui_runtime")) {
+        return reinterpret_cast<WithUiRuntimeFn>(sym);
+      }
+    }
+    return reinterpret_cast<WithUiRuntimeFn>(dlsym(RTLD_DEFAULT, "rnworklets_with_ui_runtime"));
+  }();
+  if (sWithUiRuntime != nullptr) {
+    sWithUiRuntime(dispatch, &payload);
+    return;
+  }
+  auto* runtime = gUiRuntime.load(std::memory_order_acquire);
+  if (runtime != nullptr) {
+    dispatch(runtime, &payload);
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_reanimatedrewrite_reanimated_ReanimatedModule_nativeTeardown(JNIEnv*, jobject) {
   gUiRuntime.store(nullptr, std::memory_order_release);
   releaseProxy();

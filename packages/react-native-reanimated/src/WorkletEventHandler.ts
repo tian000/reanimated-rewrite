@@ -14,6 +14,132 @@ export interface RegisterableEventHandler<Event extends object> {
 
 const MAX_EVENT_NAMES = 64;
 
+let nextUiEventHandlerId = 1;
+
+function scheduleOnUiForEvent<Args extends unknown[]>(
+  fn: (...args: Args) => void,
+  ...args: Args
+): void {
+  const g = globalThis as unknown as { __workletsModuleProxy?: unknown };
+  if (g.__workletsModuleProxy === undefined) {
+    return;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const worklets = require('react-native-worklets') as {
+      scheduleOnUI?: (worklet: (...a: Args) => void, ...a: Args) => void;
+    };
+    if (typeof worklets.scheduleOnUI === 'function') {
+      worklets.scheduleOnUI(fn, ...args);
+    }
+  } catch {
+    // Non-native / Jest environment.
+  }
+}
+
+function uiRegisterEventHandler(
+  handlerId: number,
+  viewTag: number,
+  eventNames: string[],
+  worklet: (event: Record<string, unknown>) => void
+): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    __reanimatedEventHandlers?: Record<
+      number,
+      { viewTag: number; eventNames: string[]; worklet: (event: Record<string, unknown>) => void }
+    >;
+    __reanimatedDispatchEvent?: (viewTag: number, eventName: string, payloadJson: string) => void;
+  };
+  if (g.__reanimatedEventHandlers === undefined) {
+    g.__reanimatedEventHandlers = {};
+  }
+  g.__reanimatedEventHandlers[handlerId] = { viewTag, eventNames, worklet };
+  if (typeof g.__reanimatedDispatchEvent !== 'function') {
+    g.__reanimatedDispatchEvent = (
+      targetTag: number,
+      rawEventName: string,
+      payloadJson: string
+    ): void => {
+      const map = g.__reanimatedEventHandlers;
+      if (map === undefined) {
+        return;
+      }
+      let payload: Record<string, unknown> = {};
+      if (payloadJson && payloadJson.length > 0) {
+        try {
+          const parsed = JSON.parse(payloadJson) as unknown;
+          if (parsed !== null && typeof parsed === 'object') {
+            payload = parsed as Record<string, unknown>;
+          }
+        } catch {
+          payload = {};
+        }
+      }
+      const normalizedName =
+        rawEventName.startsWith('top') && rawEventName.length > 3
+          ? 'on' + rawEventName.slice(3)
+          : rawEventName;
+      payload.eventName = normalizedName;
+      const keys = Object.keys(map);
+      let matchedTag = false;
+      for (let i = 0; i < keys.length; i += 1) {
+        const entry = map[Number(keys[i])];
+        if (entry === undefined || entry.viewTag !== targetTag) {
+          continue;
+        }
+        if (
+          entry.eventNames.length === 0 ||
+          entry.eventNames.indexOf(normalizedName) !== -1 ||
+          entry.eventNames.indexOf(rawEventName) !== -1
+        ) {
+          matchedTag = true;
+          try {
+            entry.worklet(payload);
+          } catch (err) {
+            console.log('[reanimated-ui-event-err]', String(err));
+          }
+        }
+      }
+      // RNGH gesture events carry `handlerTag` and filter inside the gesture callback;
+      // fall back to matching eventName if the native event's viewTag differs from Wrap's tag.
+      if (
+        !matchedTag &&
+        (normalizedName === 'onGestureHandlerEvent' ||
+          normalizedName === 'onGestureHandlerStateChange' ||
+          normalizedName === 'onGestureHandlerTouchEvent')
+      ) {
+        for (let i = 0; i < keys.length; i += 1) {
+          const entry = map[Number(keys[i])];
+          if (entry === undefined) {
+            continue;
+          }
+          if (
+            entry.eventNames.indexOf(normalizedName) !== -1 ||
+            entry.eventNames.indexOf(rawEventName) !== -1
+          ) {
+            try {
+              entry.worklet(payload);
+            } catch (err) {
+              console.log('[reanimated-ui-event-err]', String(err));
+            }
+          }
+        }
+      }
+    };
+  }
+}
+
+function uiUnregisterEventHandler(handlerId: number): void {
+  'worklet';
+  const g = globalThis as unknown as {
+    __reanimatedEventHandlers?: Record<number, unknown>;
+  };
+  if (g.__reanimatedEventHandlers !== undefined) {
+    delete g.__reanimatedEventHandlers[handlerId];
+  }
+}
+
 type TaggedEventHandler = RegisterableEventHandler<Record<string, unknown>>;
 
 const handlersByTag = new Map<number, Map<string, Set<TaggedEventHandler>>>();
@@ -65,10 +191,16 @@ export class WorkletEventHandler<Event extends object> {
 
   worklet: (event: Event) => void;
 
+  private readonly uiHandlerId: number;
+
+  private registeredTag = -1;
+
   constructor(worklet: (event: Event) => void, eventNames: string[] = []) {
     this.worklet = worklet;
     this.eventNames = eventNames.slice(0, MAX_EVENT_NAMES);
     this.listeners = {};
+    this.uiHandlerId = nextUiEventHandlerId;
+    nextUiEventHandlerId += 1;
   }
 
   /**
@@ -92,16 +224,49 @@ export class WorkletEventHandler<Event extends object> {
   updateEventHandler(newWorklet: (event: Event) => void, newEvents: string[]): void {
     this.worklet = newWorklet;
     this.eventNames = newEvents.slice(0, MAX_EVENT_NAMES);
+    if (
+      this.registeredTag >= 0 &&
+      typeof this.worklet === 'function' &&
+      '__workletHash' in this.worklet
+    ) {
+      scheduleOnUiForEvent(
+        uiRegisterEventHandler,
+        this.uiHandlerId,
+        this.registeredTag,
+        this.eventNames.slice(),
+        this.worklet as unknown as (event: Record<string, unknown>) => void
+      );
+    }
   }
 
-  registerForEvents(viewTag: number, _fallbackEventName?: string): void {
+  registerForEvents(viewTag: number, fallbackEventName?: string): void {
+    this.registeredTag = viewTag;
     const handler = this as unknown as TaggedEventHandler;
-    for (const eventName of this.eventNames) {
+    const names =
+      this.eventNames.length > 0
+        ? this.eventNames
+        : fallbackEventName !== undefined
+          ? [fallbackEventName]
+          : [];
+    for (const eventName of names) {
       registerHandler(viewTag, eventName, handler);
+    }
+    if (typeof this.worklet === 'function' && '__workletHash' in this.worklet) {
+      scheduleOnUiForEvent(
+        uiRegisterEventHandler,
+        this.uiHandlerId,
+        viewTag,
+        names.slice(),
+        this.worklet as unknown as (event: Record<string, unknown>) => void
+      );
     }
   }
 
   unregisterFromEvents(viewTag: number): void {
     unregisterHandler(viewTag, this as unknown as TaggedEventHandler);
+    if (this.registeredTag === viewTag) {
+      this.registeredTag = -1;
+    }
+    scheduleOnUiForEvent(uiUnregisterEventHandler, this.uiHandlerId);
   }
 }

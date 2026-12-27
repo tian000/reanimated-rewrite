@@ -1633,7 +1633,10 @@ export function useEvent<Event extends object, Context extends Record<string, un
   } | null>(null);
   const namesKey = eventNames.join(',');
   if (stateRef.current === null) {
-    const eventHandler = new WorkletEventHandler<Event>((event) => handler(event), [...eventNames]);
+    const eventHandler = new WorkletEventHandler<Event>(
+      handler as (event: Event) => void,
+      [...eventNames]
+    );
     const processed = (event: Event, context?: Context): void => {
       handler(event, context);
     };
@@ -1646,9 +1649,9 @@ export function useEvent<Event extends object, Context extends Record<string, un
   }
   const state = stateRef.current;
   React.useEffect(() => {
-    state.eventHandler.updateEventHandler((event) => handler(event), [...eventNames]);
+    state.eventHandler.updateEventHandler(handler as (event: Event) => void, [...eventNames]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state, namesKey, rebuild]);
+  }, [state, handler, namesKey, rebuild]);
   return state.processed;
 }
 

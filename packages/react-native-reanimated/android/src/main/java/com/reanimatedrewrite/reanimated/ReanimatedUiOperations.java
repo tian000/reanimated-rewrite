@@ -120,6 +120,9 @@ public final class ReanimatedUiOperations {
 
   private static native void nativeDispatchScrollEvent(int viewTag, double x, double y);
 
+  /** Dispatches a native UI event (e.g. from gesture-handler) onto the UI Worklet runtime. */
+  public static native void nativeDispatchEvent(int viewTag, String eventName, String payloadJson);
+
   /** Scrolls a scrollable view to {@code x}/{@code y}. */
   public static boolean scrollTo(int viewTag, double x, double y, boolean animated) {
     final UIManager uiManager = uiManager();
